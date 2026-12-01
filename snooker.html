@@ -55,7 +55,7 @@
 </head>
 <body>
 <canvas id="scene"></canvas>
-<div id="hint">点台面出杆（近软远硬） · 拖拽环绕 · 滚轮缩放 · R 复位 · <a href="?test">?test</a> 跑测试</div>
+<div id="hint">点台面出杆（近软远硬） · 空格切俯视 · Ctrl/⌘+滚轮 远近 · R 复位 · <a href="?test">?test</a> 跑测试</div>
 <div id="boot"><span>正在搭台</span><span class="err" id="boot-err"></span></div>
 <section id="tests"></section>
 
@@ -674,6 +674,56 @@ testCase('袋口圆完整落在台呢范围内（否则袋口内缘会留一圈�
   }
 });
 
+/* ── 相机机位：断言眼高、后退量、夹取与不穿台面 ── */
+
+testCase('趴姿机位：眼高 230mm、后退 420mm、右偏 60mm，拉远抬高、拉近压低', () => {
+  const cue = { x: -1247.5, z: 0 };            // yaw = 0 时：后退量看 -x，右偏看 +z
+  const def = aimPose(0, cue, CAM.eyeBack);
+
+  near(def.eye.y, CAM.eyeHeight, 1e-9, '默认眼高');
+  near(cue.x - def.eye.x, CAM.eyeBack, 1e-9, '后退距离');
+  near(def.eye.z - cue.z, CAM.eyeSide, 1e-9, '横向右偏');
+
+  const close = aimPose(0, cue, CAM.pullMin);
+  const far = aimPose(0, cue, CAM.pullMax);
+  ok(close.eye.y < def.eye.y, `拉近应压低眼高：${close.eye.y.toFixed(0)} 不小于 ${def.eye.y.toFixed(0)}`);
+  ok(far.eye.y > def.eye.y, `拉远应抬高眼高：${far.eye.y.toFixed(0)} 不大于 ${def.eye.y.toFixed(0)}`);
+
+  for (const pull of [CAM.pullMin, CAM.eyeBack, CAM.pullMax, 1e6, -1e6]) {
+    const p = aimPose(0, cue, pull);
+    ok(p.eye.y >= CAM.eyeMinHeight, `pull=${pull} 时眼高 ${p.eye.y.toFixed(0)} 低于下限，相机会穿进台面`);
+    ok(p.eye.y <= CAM.eyeMaxHeight, `pull=${pull} 时眼高 ${p.eye.y.toFixed(0)} 超过上限`);
+  }
+
+  near(cue.x - aimPose(0, cue, 1e6).eye.x, CAM.pullMax, 1e-9, '超大 pull 应夹到 pullMax');
+  near(cue.x - aimPose(0, cue, -1e6).eye.x, CAM.pullMin, 1e-9, '负 pull 应夹到 pullMin');
+});
+
+testCase('两个机位都在台面上方，俯视远高于趴姿，注视点沿瞄准线前伸', () => {
+  const cue = { x: 0, z: 0 };
+  const aimP = aimPose(0, cue, CAM.eyeBack);
+  const over = overheadPose(orbit);
+
+  ok(aimP.eye.y > 0, '趴姿不能穿到台面以下');
+  ok(over.eye.y > 1000, `俯视眼高应远高于趴姿，实际 ${over.eye.y.toFixed(0)}mm`);
+  ok(over.eye.y > aimP.eye.y * 3, '俯视应明显高于趴姿');
+  ok(over.eye.y > over.target.y, '俯视必须自上而下看');
+
+  near(
+    Math.hypot(aimP.target.x - aimP.eye.x, aimP.target.z - aimP.eye.z),
+    CAM.lookAhead, 1e-9, '默认距离下注视点应沿瞄准线前伸',
+  );
+  near(aimP.target.y, BALL_R, 1e-9, '注视点高度取球心（顺着杆看出去）');
+
+  // 拉远时俯角必须变平，否则母球会掉出画面：默认约 12.8°，全范围都要压得上限
+  for (const pull of [CAM.pullMin, CAM.eyeBack, 1200, CAM.pullMax]) {
+    const p = aimPose(0, cue, pull);
+    const ahead = Math.hypot(p.target.x - p.eye.x, p.target.z - p.eye.z);
+    const depression = Math.atan2(p.eye.y - p.target.y, ahead) * 180 / Math.PI;
+    ok(depression < 20, `pull=${pull} 时俯角 ${depression.toFixed(1)}°，母球会掉出画面`);
+  }
+});
+
 /* ── 物理内核：只断言行为，不断言摩擦系数的具体数值 ── */
 
 /** 用简写摆位造一张测试台 */
@@ -1238,27 +1288,107 @@ function buildScene(renderer) {
   return { scene, ballMeshes };
 }
 
-/* ════════════════ 06 · 相机与交互 ════════════════ */
+/* ════════════════ 06 · 瞄准状态与相机 ════════════════
+   两个机位：`aim`（默认，真实趴姿）与 `overhead`（空格切过去的全台俯视）。
+   两个机位的位置都算成**纯函数**，所以眼高、后退距离、是否穿台面都能在 `?test` 里断言，
+   而不是只能靠眼睛看。毫米制，与物理层同源。 */
 
-const orbit = { yaw: 0.95, pitch: 0.74, dist: 5.4, target: new THREE.Vector3(0, m(60), 0) };
+const CAM = Object.freeze({
+  fov: 42,               // 垂直视场
+  eyeHeight: 230,        // 趴姿眼高（高于台呢，mm）
+  eyeBack: 420,          // 眼在母球后方的默认距离（mm）
+  eyeSide: 60,           // 横向右偏（右手持杆者头略偏，mm）
+  lookAhead: 900,        // 注视点沿瞄准线前伸（mm）
+  heightFalloff: 0.55,   // 拉远时抬高眼高的幂次
+  pullMin: 300,          // 镜头最近（mm）
+  pullMax: 3600,         // 最远（mm）
+  eyeMinHeight: 150,     // 眼高下限，挡住相机穿到台面以下
+  eyeMaxHeight: 1100,
+  near: 0.02,            // 米；拉近时杆会从身边掠过，近平面要给小
+});
 
-function placeCamera(camera) {
-  const cp = Math.cos(orbit.pitch), sp = Math.sin(orbit.pitch);
-  camera.position.set(
-    orbit.target.x + orbit.dist * cp * Math.cos(orbit.yaw),
-    orbit.target.y + orbit.dist * sp,
-    orbit.target.z + orbit.dist * cp * Math.sin(orbit.yaw),
+/** 出杆参数。T2 接鼠标瞄准与后拉蓄力，T3 接抬杆与塞盘。 */
+const aim = {
+  yaw: 0,                 // 瞄准方向（弧度，0 = +x，朝黑球端）
+  elevation: 0,           // 抬杆角（度）
+  spin: { x: 0, y: 0 },   // 击球点偏移（-1..1）
+  power: 0,               // 当前后拉力度（0..1）
+};
+
+/** 视角状态 */
+const view = { mode: 'aim', pull: CAM.eyeBack };   // mode: 'aim' | 'overhead'
+
+/** 俯视机位的环绕参数（毫米制，与物理同源；只有俯视模式下右键拖拽才改它） */
+const orbit = { yaw: 0.95, pitch: 0.74, dist: 5400, target: { x: 0, y: 60, z: 0 } };
+
+/** 沿瞄准方向的右手向量（f × up）。yaw=0 时为 +z。 */
+const rightOf = yaw => ({ x: -Math.sin(yaw), z: Math.cos(yaw) });
+
+/** 趴姿机位：眼在母球后上方，注视点沿瞄准线前伸到球心高度（即"顺着杆看出去"）。
+    pull 是镜头距母球的后退量（mm）；拉远时眼高按幂律抬高，拉近时压向杆高度。
+
+    注视点前伸量必须跟着 pull 一起长（lookAhead × p/eyeBack），否则拉远时俯角会飙到
+     38°，母球反而掉出画面。按默认距离算出的俯角是 12.8°，远看时平到 ~5°。
+    返回毫米坐标，不碰 THREE，不读全局状态 —— 除了 CAM 常量。 */
+function aimPose(yaw, cue, pull) {
+  const p = CLAMP(pull, CAM.pullMin, CAM.pullMax);
+  const h = CLAMP(
+    CAM.eyeHeight * Math.pow(p / CAM.eyeBack, CAM.heightFalloff),
+    CAM.eyeMinHeight,
+    CAM.eyeMaxHeight,
   );
-  camera.lookAt(orbit.target);
+  const look = CAM.lookAhead * Math.max(1, p / CAM.eyeBack);
+  const fx = Math.cos(yaw), fz = Math.sin(yaw);
+  const r = rightOf(yaw);
+  const eye = {
+    x: cue.x - fx * p + r.x * CAM.eyeSide,
+    y: h,
+    z: cue.z - fz * p + r.z * CAM.eyeSide,
+  };
+  return {
+    eye,
+    target: { x: eye.x + fx * look, y: BALL_R, z: eye.z + fz * look },
+  };
 }
 
-/* 左键在本票里兼任两职：拖动则环绕，点一下则出杆。
-   第 3 票会把出杆换走，环绕届时改用右键。 */
-function bindOrbit(camera, onTap) {
-  const drag = { active: false, x: 0, y: 0, sx: 0, sy: 0, moved: 0, t0: 0 };
+/** 俯视机位：沿用票 2 的环绕参数，只是搬到毫米坐标。 */
+function overheadPose(o) {
+  const cp = Math.cos(o.pitch), sp = Math.sin(o.pitch);
+  return {
+    eye: {
+      x: o.target.x + o.dist * cp * Math.cos(o.yaw),
+      y: o.target.y + o.dist * sp,
+      z: o.target.z + o.dist * cp * Math.sin(o.yaw),
+    },
+    target: { x: o.target.x, y: o.target.y, z: o.target.z },
+  };
+}
+
+function currentPose(cue) {
+  return view.mode === 'overhead' ? overheadPose(orbit) : aimPose(aim.yaw, cue, view.pull);
+}
+
+function placeCamera(camera, cue) {
+  const pose = currentPose(cue);
+  camera.position.set(m(pose.eye.x), m(pose.eye.y), m(pose.eye.z));
+  camera.lookAt(m(pose.target.x), m(pose.target.y), m(pose.target.z));
+}
+
+/* 输入绑定。T1 的职责划分：
+   - 空格：趴姿 ⇄ 俯视
+   - Ctrl/⌘ + 滚轮：镜头远近（拉近时联动压低）
+   - 右键拖拽：只有俯视模式下才环绕
+   - 左键：T1 仍沿用票 2 的「点台面出杆」，T2 换成后拉蓄力
+   出杆播放中除 R 外全部锁定。 */
+function bindView(camera, cueBallOf, onTap) {
+  const drag = { active: false, btn: 0, x: 0, y: 0, sx: 0, sy: 0, moved: 0, t0: 0 };
+
+  canvas.addEventListener('contextmenu', e => e.preventDefault());
 
   canvas.addEventListener('pointerdown', e => {
+    if (play.active) return;
     drag.active = true;
+    drag.btn = e.button;
     drag.x = drag.sx = e.clientX;
     drag.y = drag.sy = e.clientY;
     drag.moved = 0;
@@ -1270,11 +1400,13 @@ function bindOrbit(camera, onTap) {
   canvas.addEventListener('pointermove', e => {
     if (!drag.active) return;
     drag.moved = Math.max(drag.moved, Math.hypot(e.clientX - drag.sx, e.clientY - drag.sy));
-    orbit.yaw -= (e.clientX - drag.x) * 0.0062;
-    orbit.pitch = CLAMP(orbit.pitch + (e.clientY - drag.y) * 0.005, 0.10, 1.45);
-    drag.x = e.clientX;
-    drag.y = e.clientY;
-    placeCamera(camera);
+    if (view.mode === 'overhead' && drag.btn === 2) {
+      orbit.yaw -= (e.clientX - drag.x) * 0.0062;
+      orbit.pitch = CLAMP(orbit.pitch + (e.clientY - drag.y) * 0.005, 0.10, 1.45);
+      drag.x = e.clientX;
+      drag.y = e.clientY;
+      placeCamera(camera, cueBallOf());
+    }
   });
 
   const release = e => {
@@ -1284,8 +1416,8 @@ function bindOrbit(camera, onTap) {
       canvas.releasePointerCapture(e.pointerId);
     }
     canvas.style.cursor = 'grab';
-    // 几乎没动、时间也短 → 当成点击而不是拖拽
-    if (onTap && e.type === 'pointerup' && drag.moved < 6 && performance.now() - drag.t0 < 500) {
+    // 几乎没动、时间也短 → 当成点击而不是拖拽（T2 会删掉这一段）
+    if (onTap && drag.btn === 0 && e.type === 'pointerup' && drag.moved < 6 && performance.now() - drag.t0 < 500) {
       onTap(e);
     }
   };
@@ -1295,9 +1427,25 @@ function bindOrbit(camera, onTap) {
 
   canvas.addEventListener('wheel', e => {
     e.preventDefault();
-    orbit.dist = CLAMP(orbit.dist * Math.exp(e.deltaY * 0.0011), 1.6, 9);
-    placeCamera(camera);
+    if (play.active) return;
+    const step = CLAMP(e.deltaY, -140, 140);    // 触控板捏合会给出很大的 deltaY
+    if (e.ctrlKey || e.metaKey) {
+      const k = Math.exp(step * 0.0016);
+      if (view.mode === 'overhead') {
+        orbit.dist = CLAMP(orbit.dist * k, 1200, 9000);
+      } else {
+        view.pull = CLAMP(view.pull * k, CAM.pullMin, CAM.pullMax);
+      }
+      placeCamera(camera, cueBallOf());
+    }
+    // 光滚轮归抬杆，T3 接管
   }, { passive: false });
+}
+
+/** 空格在趴姿与全台俯视之间往返 */
+function toggleView(camera, cueBallOf) {
+  view.mode = view.mode === 'aim' ? 'overhead' : 'aim';
+  placeCamera(camera, cueBallOf());
 }
 
 /* ════════════════ 07 · 出杆（临时输入）与轨迹回放 ════════════════
@@ -1433,9 +1581,19 @@ function boot() {
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
-  const camera = new THREE.PerspectiveCamera(38, window.innerWidth / window.innerHeight, 0.08, 60);
+  const camera = new THREE.PerspectiveCamera(CAM.fov, window.innerWidth / window.innerHeight, CAM.near, 60);
   const { scene, ballMeshes } = buildScene(renderer);
-  placeCamera(camera);
+
+  const cueBallOf = () => tableBalls.find(b => b.id === 'cue') || { x: 0, z: 0 };
+  placeCamera(camera, cueBallOf());
+
+  /** 出杆播放中冻结相机；平时每帧跟住母球（趴姿是相对母球算的） */
+  function syncCamera() {
+    if (play.active) return;
+    const cue = cueBallOf();
+    if (!cue || cue.onTable === false) return;
+    placeCamera(camera, cue);
+  }
 
   /* 点击台面 → 把母球朝点击点推出去。力度由点击距离决定（近软远硬），
      这只是第 2 票的临时输入，第 3 票会换成后拉蓄力。 */
@@ -1463,9 +1621,14 @@ function boot() {
     startShot(Math.atan2(dz, dx), CLAMP(dist / 2600, 0.07, 1));
   }
 
-  bindOrbit(camera, shootAt);
+  bindView(camera, cueBallOf, shootAt);
 
   window.addEventListener('keydown', e => {
+    if (e.key === ' ' || e.code === 'Space') {
+      e.preventDefault();                  // 空格默认会滚页面
+      if (!play.active) toggleView(camera, cueBallOf);
+      return;
+    }
     if ((e.key === 'r' || e.key === 'R') && !play.active) resetTable(ballMeshes);
   });
 
@@ -1483,6 +1646,7 @@ function boot() {
     prevT = now;
 
     updatePlayback(dtMs, ballMeshes);
+    syncCamera();
     renderer.render(scene, camera);
 
     if (firstFrame) {
@@ -1496,6 +1660,7 @@ function boot() {
     PHYS, simulateShot,
     scene, camera, orbit, renderer, ballMeshes,
     tableBalls, play, startShot, resetTable,
+    CAM, aim, view, aimPose, overheadPose, currentPose, toggleView,
     test: runSuite,
   };
 }
