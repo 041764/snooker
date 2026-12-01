@@ -2814,7 +2814,7 @@ const view = {
 
 /** orbit 模式的球面参数（毫米制，与物理同源） */
 const orbit = {
-  yaw: -Math.PI / 2,
+  yaw: Math.PI / 2,
   pitch: 1.40,
   dist: 4400,
   target: { x: 0, y: 0, z: 0 },
@@ -2824,7 +2824,8 @@ const orbit = {
 /** 固定机位。1/5 是 follow，2/3/4 是 orbit。 */
 const PRESETS = Object.freeze({
   '1': { label: '杆后跟随', mode: 'follow', pull: CAM.eyeBack, height: CAM.eyeHeight },
-  '2': { label: '全台俯视', mode: 'orbit', yaw: -Math.PI / 2, pitch: 1.40, dist: 4400, target: { x: 0, y: 0, z: 0 }, focusCue: false },
+  // yaw 取 +π/2：俯视时 baulk 端在屏幕左侧，和看真球台一个方向（取 -π/2 会左右镜像）
+  '2': { label: '全台俯视', mode: 'orbit', yaw: Math.PI / 2, pitch: 1.40, dist: 4400, target: { x: 0, y: 0, z: 0 }, focusCue: false },
   '3': { label: 'baulk 端', mode: 'orbit', yaw: Math.PI, pitch: 0.13, dist: 3900, target: { x: 0, y: 40, z: 0 }, focusCue: false },
   '4': { label: '长边侧视', mode: 'orbit', yaw: Math.PI / 2, pitch: 0.30, dist: 4200, target: { x: 0, y: 40, z: 0 }, focusCue: false },
   '5': { label: '母球特写', mode: 'follow', pull: 300, height: 80 },
