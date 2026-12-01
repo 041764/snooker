@@ -753,7 +753,7 @@ testCase('趴姿机位：眼高 230mm、后退 420mm、右偏 60mm，拉远抬�
 
   near(def.eye.y, CAM.eyeHeight, 1e-9, '默认眼高');
   near(cue.x - def.eye.x, CAM.eyeBack, 1e-9, '后退距离');
-  near(def.eye.z - cue.z, CAM.eyeSide, 1e-9, '横向右偏');
+  near(def.eye.z - cue.z, CAM.eyeSide, 1e-9, '横向偏移');
 
   const close = aimPose(0, cue, CAM.pullMin);
   const far = aimPose(0, cue, CAM.pullMax);
@@ -1038,6 +1038,24 @@ testCase('眼高与距离解耦：能趴到与桌面齐平，且不被距离拖�
   // 越界夹取
   near(aimPose(0, cue, CAM.eyeBack, 1).eye.y, CAM.eyeMinHeight, 1e-9, '过低应夹到下限');
   near(aimPose(0, cue, CAM.eyeBack, 9999).eye.y, CAM.eyeMaxHeight, 1e-9, '过高应夹到上限');
+});
+
+testCase('镜头骑在杆线上：杆与目标球都落在画面正中', () => {
+  // 眼位横向一偏，杆在画面里就会斜着走（旧版偏 60mm，从球那里到镜头附近从 5.9° 拉到 30°+）。
+  // 这条把“镜头骑在杆线上”锁住：跟改 eyeSide 必须同步改这里。
+  eq(CAM.eyeSide, 0, '镜头必须骑在杆线上，否则杆会斜穿画面');
+
+  const cue = { x: -1247.5, z: -200 };
+  for (const yaw of [0, 0.4, -1.2, Math.PI]) {
+    const pose = aimPose(yaw, cue, CAM.eyeBack, 45);
+    // 眼到瞄准线的横向距离必须为 0
+    const rx = -Math.sin(yaw), rz = Math.cos(yaw);
+    const lateral = (pose.eye.x - cue.x) * rx + (pose.eye.z - cue.z) * rz;
+    near(lateral, 0, 1e-9, `yaw=${yaw.toFixed(2)} 时眼偏离了瞄准线`);
+    // 注视点必须也在瞄准线上（否则画面会斜）
+    const targetLateral = (pose.target.x - cue.x) * rx + (pose.target.z - cue.z) * rz;
+    near(targetLateral, 0, 1e-9, `yaw=${yaw.toFixed(2)} 时注视点偏离了瞄准线`);
+  }
 });
 
 /* ── 物理内核：只断言行为，不断言摩擦系数的具体数值 ── */
@@ -1673,7 +1691,9 @@ const CAM = Object.freeze({
   fov: 50,               // 垂直视场；比 T1 的 42° 宽，为的是后拉时杆不出画面（见交付记录 D19）
   eyeHeight: 230,        // 默认眼高（高于台呢，mm）
   eyeBack: 580,          // 眼在母球后方的默认距离（mm）；T1 是 420，T2 为看杆推到 580
-  eyeSide: 60,           // 横向右偏（右手持杆者头略偏，mm）
+  eyeSide: 0,            // 眼相对杆线的横向偏移（mm）。
+                         // 真人做不到把眼放在杆正上方，但取 60mm 时杆会从画面左下斜穿到右上，
+                         // 完全没法瞄（见交付记录 D29）。取 0 = 镜头骑在杆线上，杆与目标球都在画面正中。
   lookAhead: 900,        // 注视点沿瞄准线前伸（mm）
   heightFalloff: 0.55,   // 不手动给眼高时，拉远抬高的幂次
   pullMin: 300,          // 镜头最近（mm）
