@@ -1,0 +1,893 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>斯诺克 · Snooker</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; height: 100%; overflow: hidden; background: #04060a; color: #e8eef4;
+    font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
+  }
+  #scene { display: block; width: 100vw; height: 100vh; }
+  #hint {
+    position: fixed; left: 18px; bottom: 14px; font-size: 12px; letter-spacing: .04em;
+    color: #66757f; user-select: none; pointer-events: none;
+  }
+  #hint a { color: #7d909d; pointer-events: auto; }
+  #boot {
+    position: fixed; inset: 0; display: grid; place-content: center; gap: 12px; text-align: center;
+    background: #04060a; font-size: 13px; letter-spacing: .18em; color: #5d6c78;
+    transition: opacity .5s ease; z-index: 5;
+  }
+  #boot.gone { opacity: 0; pointer-events: none; }
+  #boot .err { color: #ff7b7b; letter-spacing: 0; font-family: ui-monospace, Consolas, monospace; }
+
+  #tests {
+    position: fixed; inset: 0; overflow: auto; display: none; padding: 34px 40px 70px; z-index: 10;
+    background: #080b10; font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-size: 13px;
+  }
+  #tests.show { display: block; }
+  #tests h1 {
+    margin: 0 0 4px; font-size: 12px; font-weight: 600; letter-spacing: .22em;
+    text-transform: uppercase; color: #6d7d8b;
+  }
+  #tests .sum { margin: 0 0 20px; font-size: 15px; }
+  #tests .sum b { font-weight: 600; }
+  #tests .meta { color: #55636e; font-size: 12px; margin-bottom: 18px; }
+  #tests ul { margin: 0; padding: 0; list-style: none; max-width: 940px; }
+  #tests li { padding: 8px 0; border-top: 1px solid #141c24; line-height: 1.5; }
+  #tests .tag { display: inline-block; width: 46px; color: #4d5b66; }
+  #tests .pass { color: #45d18a; }
+  #tests .fail { color: #ff6b6b; }
+  #tests .err { color: #ffb0b0; margin: 4px 0 0 46px; }
+  #tests .back { display: inline-block; margin-top: 24px; color: #7d909d; font-size: 12px; }
+</style>
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js"
+  }
+}
+</script>
+</head>
+<body>
+<canvas id="scene"></canvas>
+<div id="hint">拖拽环绕 · 滚轮缩放 · <a href="?test">?test</a> 跑测试</div>
+<div id="boot"><span>正在搭台</span><span class="err" id="boot-err"></span></div>
+<section id="tests"></section>
+
+<script type="module">
+import * as THREE from 'three';
+
+/* ════════════════ 01 · 台面常量（毫米 / 秒） ════════════════
+   官方 12ft 斯诺克台的实测数据。整个项目里唯一允许出现尺寸的地方：
+   物理、规则、渲染都从这里取数，渲染层统一乘 1/1000 转成米。 */
+
+const T = Object.freeze({
+  playLength: 3569,        // 击球区长（库边到库边）
+  playWidth: 1778,         // 击球区宽
+  ballDiameter: 52.5,
+  cornerMouth: 86,         // 角袋口有效开口
+  middleMouth: 104,        // 中袋口有效开口
+  baulkFromBaulk: 737,     // baulk 线距 baulk 库
+  dRadius: 292,            // D 区半径
+  blackFromTop: 324,       // 黑球点距顶库
+  cushionDepth: 50,        // 库皮从鼻尖到背面的进深
+  noseHeight: 36,          // 库鼻高度
+  railWidth: 105,          // 木框宽度
+  railHeight: 44,
+  bedThickness: 25,
+  clothPad: 100,           // 台呢向库后延伸的量（让袋口圆完整落在台呢内）
+  apronDrop: 95,
+  legHeight: 700,
+});
+
+const BALL_R = T.ballDiameter / 2;
+const HALF_L = T.playLength / 2;          // 1784.5
+const HALF_W = T.playWidth / 2;           // 889
+const BAULK_X = -HALF_L + T.baulkFromBaulk; // -1047.5
+
+/** 袋口圆半径：必须大于库皮退让量，否则木框会盖住袋口开口 */
+const HOLE_CORNER_R = 72;
+const HOLE_MIDDLE_R = 62;
+
+/** 两条库皮在袋口处的退让量（袋口漏斗由此形成） */
+const JAW_CORNER = T.cornerMouth / Math.SQRT2; // 60.81
+const JAW_MIDDLE = T.middleMouth / 2;          // 52
+
+/* 坐标约定：x 沿台长（+x 是黑球端），z 沿台宽（+z 是站 baulk 端面对黑球时的右手边），y 向上 */
+const SPOTS = Object.freeze({
+  yellow: { x: BAULK_X, z:  T.dRadius },
+  green:  { x: BAULK_X, z: -T.dRadius },
+  brown:  { x: BAULK_X, z: 0 },
+  blue:   { x: 0,       z: 0 },
+  pink:   { x: HALF_L / 2, z: 0 },            // 蓝点与顶库中点
+  black:  { x: HALF_L - T.blackFromTop, z: 0 },
+});
+
+const COLOURS = Object.freeze([
+  { id: 'yellow', value: 2, hex: 0xf2c218 },
+  { id: 'green',  value: 3, hex: 0x0f7a44 },
+  { id: 'brown',  value: 4, hex: 0x6e4523 },
+  { id: 'blue',   value: 5, hex: 0x17479e },
+  { id: 'pink',   value: 6, hex: 0xe887a8 },
+  { id: 'black',  value: 7, hex: 0x0b0b0e },
+]);
+
+const POCKETS = Object.freeze([
+  { id: 'corner-pp', x:  HALF_L, z:  HALF_W, r: HOLE_CORNER_R, corner: true },
+  { id: 'corner-pn', x:  HALF_L, z: -HALF_W, r: HOLE_CORNER_R, corner: true },
+  { id: 'corner-np', x: -HALF_L, z:  HALF_W, r: HOLE_CORNER_R, corner: true },
+  { id: 'corner-nn', x: -HALF_L, z: -HALF_W, r: HOLE_CORNER_R, corner: true },
+  { id: 'middle-p',  x: 0,       z:  HALF_W, r: HOLE_MIDDLE_R, corner: false },
+  { id: 'middle-n',  x: 0,       z: -HALF_W, r: HOLE_MIDDLE_R, corner: false },
+]);
+
+/** 六段库皮：[a → b] 是鼻尖线，n 是向台外的法线 */
+const CUSHION_SEGMENTS = Object.freeze([
+  { a: { x:  JAW_MIDDLE, z:  HALF_W }, b: { x:  HALF_L - JAW_CORNER, z:  HALF_W }, n: { x: 0, z: 1 } },
+  { a: { x: -HALF_L + JAW_CORNER, z:  HALF_W }, b: { x: -JAW_MIDDLE, z:  HALF_W }, n: { x: 0, z: 1 } },
+  { a: { x:  JAW_MIDDLE, z: -HALF_W }, b: { x:  HALF_L - JAW_CORNER, z: -HALF_W }, n: { x: 0, z: -1 } },
+  { a: { x: -HALF_L + JAW_CORNER, z: -HALF_W }, b: { x: -JAW_MIDDLE, z: -HALF_W }, n: { x: 0, z: -1 } },
+  { a: { x:  HALF_L, z: -HALF_W + JAW_CORNER }, b: { x:  HALF_L, z:  HALF_W - JAW_CORNER }, n: { x: 1, z: 0 } },
+  { a: { x: -HALF_L, z: -HALF_W + JAW_CORNER }, b: { x: -HALF_L, z:  HALF_W - JAW_CORNER }, n: { x: -1, z: 0 } },
+]);
+
+/** 木框内侧轮廓：沿库背线走，遇到袋口就向外绕出弧线（真实球台的袋口切边） */
+function railInnerContour() {
+  const d = T.cushionDepth;
+  const BX = HALF_L + d, BZ = HALF_W + d;
+  const Rc = HOLE_CORNER_R, Rm = HOLE_MIDDLE_R;
+  const kC = Math.sqrt(Rc * Rc - d * d);   // 库背线与袋口圆的切点偏移
+  const kM = Math.sqrt(Rm * Rm - d * d);
+  const pts = [];
+
+  // 一律顺时针绕过袋口外侧，这样轮廓始终留在木框那一侧
+  const arcTo = (cx, cz, r, from, to) => {
+    let a0 = Math.atan2(from.z - cz, from.x - cx);
+    let a1 = Math.atan2(to.z - cz, to.x - cx);
+    while (a1 > a0) a1 -= Math.PI * 2;
+    const steps = Math.max(8, Math.ceil(Math.abs(a1 - a0) / (Math.PI / 28)));
+    for (let i = pts.length ? 1 : 0; i <= steps; i++) {
+      const a = a0 + (a1 - a0) * i / steps;
+      pts.push({ x: cx + Math.cos(a) * r, z: cz + Math.sin(a) * r });
+    }
+  };
+  const lineTo = (x, z) => pts.push({ x, z });
+
+  arcTo(0, HALF_W, Rm, { x: -kM, z: BZ }, { x: kM, z: BZ });
+  lineTo(HALF_L - kC, BZ);
+  arcTo(HALF_L, HALF_W, Rc, { x: HALF_L - kC, z: BZ }, { x: BX, z: HALF_W - kC });
+  lineTo(BX, -HALF_W + kC);
+  arcTo(HALF_L, -HALF_W, Rc, { x: BX, z: -HALF_W + kC }, { x: HALF_L - kC, z: -BZ });
+  lineTo(kM, -BZ);
+  arcTo(0, -HALF_W, Rm, { x: kM, z: -BZ }, { x: -kM, z: -BZ });
+  lineTo(-HALF_L + kC, -BZ);
+  arcTo(-HALF_L, -HALF_W, Rc, { x: -HALF_L + kC, z: -BZ }, { x: -BX, z: -HALF_W + kC });
+  lineTo(-BX, HALF_W - kC);
+  arcTo(-HALF_L, HALF_W, Rc, { x: -BX, z: HALF_W - kC }, { x: -HALF_L + kC, z: BZ });
+  lineTo(-kM, BZ);
+  return pts;
+}
+
+/* ── 开球摆位 ───────────────────────────────────────────── */
+
+const BALL_GAP = 0.2;                              // 摆球时留的缝，避免初始重叠
+const CONTACT = T.ballDiameter + BALL_GAP;         // 相邻球心距 52.7
+const ROW_STEP = CONTACT * Math.sqrt(3) / 2;       // 三角行距 45.64
+const APEX_X = SPOTS.pink.x - CONTACT;
+
+/** 15 颗红球：顶点朝粉球，底边朝 baulk 端 */
+function redRack() {
+  const out = [];
+  for (let row = 0; row < 5; row++) {
+    for (let j = 0; j <= row; j++) {
+      out.push({ x: APEX_X - row * ROW_STEP, z: (j - row / 2) * CONTACT });
+    }
+  }
+  return out;
+}
+
+function initialLayout() {
+  const balls = [];
+  balls.push({ id: 'cue', kind: 'cue', value: 0, hex: 0xf6f3e7, x: BAULK_X - 200, z: 0 });
+  redRack().forEach((p, i) => {
+    balls.push({ id: 'red-' + i, kind: 'red', value: 1, hex: 0xb00024, x: p.x, z: p.z });
+  });
+  for (const c of COLOURS) {
+    const s = SPOTS[c.id];
+    balls.push({ id: c.id, kind: 'colour', value: c.value, hex: c.hex, x: s.x, z: s.z });
+  }
+  return balls;
+}
+
+/* ════════════════ 02 · 页面内测试套件 ════════════════
+   没有构建链，所以没有测试框架。这是本项目唯一的自动化验证入口：
+   `?test` 跑完全部用例，逐个打印 PASS / FAIL。 */
+
+const suite = { cases: [], passed: 0, failed: 0, results: [] };
+
+function testCase(name, fn) { suite.cases.push({ name, fn }); }
+function ok(cond, msg) { if (!cond) throw new Error(msg || '断言失败'); }
+function eq(actual, expected, msg) {
+  if (actual !== expected) throw new Error(`${msg ? msg + '：' : ''}期望 ${expected}，实际 ${actual}`);
+}
+function near(actual, expected, eps, msg) {
+  if (Math.abs(actual - expected) > eps) {
+    throw new Error(`${msg ? msg + '：' : ''}期望 ≈${expected}（±${eps}），实际 ${actual}`);
+  }
+}
+function runSuite() {
+  suite.passed = 0; suite.failed = 0; suite.results = [];
+  for (const c of suite.cases) {
+    try {
+      c.fn();
+      suite.passed++;
+      suite.results.push({ name: c.name, ok: true });
+    } catch (err) {
+      suite.failed++;
+      suite.results.push({ name: c.name, ok: false, err: err.message });
+    }
+  }
+  return suite;
+}
+
+const LAYOUT = initialLayout();
+const POCKET_KEYS = new Set(POCKETS.map(p => p.id));
+
+testCase('球桌是官方 12ft 台：击球区 3569 × 1778', () => {
+  eq(T.playLength, 3569, '台长');
+  eq(T.playWidth, 1778, '台宽');
+});
+
+testCase('球径 52.5，角袋口 86，中袋口 104，袋口都大于球径', () => {
+  eq(T.ballDiameter, 52.5, '球径');
+  eq(T.cornerMouth, 86, '角袋口');
+  eq(T.middleMouth, 104, '中袋口');
+  ok(T.cornerMouth > T.ballDiameter, '角袋口必须宽于球');
+  ok(T.middleMouth > T.ballDiameter, '中袋口必须宽于球');
+});
+
+testCase('六个点位都落在台面内', () => {
+  for (const [name, s] of Object.entries(SPOTS)) {
+    ok(Math.abs(s.x) < HALF_L && Math.abs(s.z) < HALF_W, `${name} 点位越界`);
+  }
+});
+
+testCase('黄绿棕同在 baulk 线上，且黄绿到棕的距离等于 D 区半径', () => {
+  for (const n of ['yellow', 'green', 'brown']) near(SPOTS[n].x, BAULK_X, 1e-9, n + ' 的 x');
+  const dYellow = Math.hypot(SPOTS.yellow.x - SPOTS.brown.x, SPOTS.yellow.z - SPOTS.brown.z);
+  const dGreen = Math.hypot(SPOTS.green.x - SPOTS.brown.x, SPOTS.green.z - SPOTS.brown.z);
+  near(dYellow, T.dRadius, 1e-9, '黄球到棕球');
+  near(dGreen, T.dRadius, 1e-9, '绿球到棕球');
+});
+
+testCase('粉点在蓝点与顶库中点，黑点距顶库 324', () => {
+  near(SPOTS.pink.x, HALF_L / 2, 1e-9, '粉点');
+  near(SPOTS.black.x, HALF_L - T.blackFromTop, 1e-9, '黑点');
+  eq(SPOTS.blue.x, 0, '蓝点应在台面中心');
+});
+
+testCase('开球摆位是 15 红 + 6 彩 + 1 白', () => {
+  const count = k => LAYOUT.filter(b => b.kind === k).length;
+  eq(count('red'), 15, '红球数');
+  eq(count('colour'), 6, '彩球数');
+  eq(count('cue'), 1, '母球数');
+  eq(LAYOUT.length, 22, '球总数');
+});
+
+testCase('每颗球都完整落在台面内', () => {
+  for (const b of LAYOUT) {
+    ok(Math.abs(b.x) + BALL_R <= HALF_L + 1e-9, `${b.id} 越过顶/底库`);
+    ok(Math.abs(b.z) + BALL_R <= HALF_W + 1e-9, `${b.id} 越过侧库`);
+  }
+});
+
+testCase('摆位中任意两颗球都不重叠', () => {
+  for (let i = 0; i < LAYOUT.length; i++) {
+    for (let j = i + 1; j < LAYOUT.length; j++) {
+      const a = LAYOUT[i], b = LAYOUT[j];
+      const d = Math.hypot(a.x - b.x, a.z - b.z);
+      ok(d >= T.ballDiameter - 1e-9, `${a.id} 与 ${b.id} 重叠（球心距 ${d.toFixed(2)}）`);
+    }
+  }
+});
+
+testCase('母球在 D 区内', () => {
+  const cue = LAYOUT.find(b => b.id === 'cue');
+  const d = Math.hypot(cue.x - SPOTS.brown.x, cue.z - SPOTS.brown.z);
+  ok(d <= T.dRadius, `母球到棕球 ${d.toFixed(2)}，超出 D 区半径 ${T.dRadius}`);
+  ok(cue.x <= BAULK_X, '母球应在 baulk 线后侧');
+});
+
+testCase('红球堆不压粉球点、全部在蓝点之后', () => {
+  const reds = LAYOUT.filter(b => b.kind === 'red');
+  for (const r of reds) {
+    const toPink = Math.hypot(r.x - SPOTS.pink.x, r.z - SPOTS.pink.z);
+    ok(toPink >= T.ballDiameter - 1e-9, `${r.id} 压到粉球点`);
+    ok(r.x > SPOTS.blue.x, `${r.id} 应在蓝点之后`);
+  }
+});
+
+testCase('六个袋口位置正确且不与红球堆重叠', () => {
+  eq(POCKETS.length, 6, '袋口数');
+  eq(POCKET_KEYS.size, 6, '袋口 id 应互不相同');
+  eq(POCKETS.filter(p => p.corner).length, 4, '角袋数');
+  eq(POCKETS.filter(p => !p.corner).length, 2, '中袋数');
+  for (const p of POCKETS) {
+    ok(Math.abs(p.x) === HALF_L || p.x === 0, `袋口 ${p.id} 的 x 位置不对`);
+    eq(Math.abs(p.z), HALF_W, `袋口 ${p.id} 应贴库`);
+    eq(p.corner, Math.abs(p.x) === HALF_L, `袋口 ${p.id} 的角/中类型不符`);
+    for (const b of LAYOUT) {
+      ok(Math.hypot(b.x - p.x, b.z - p.z) > p.r, `${b.id} 压在袋口 ${p.id} 上`);
+    }
+  }
+});
+
+testCase('袋口圆完整落在台呢范围内（否则袋口内缘会留一圈台阶）', () => {
+  for (const p of POCKETS) {
+    ok(Math.abs(p.x) + p.r <= HALF_L + T.clothPad, `${p.id} 的袋口超出台呢`);
+    ok(Math.abs(p.z) + p.r <= HALF_W + T.clothPad, `${p.id} 的袋口超出台呢`);
+    ok(p.r > (p.corner ? JAW_CORNER : JAW_MIDDLE), `${p.id} 的袋口圆小于库皮退让量`);
+  }
+});
+
+/* ════════════════ 03 · 程序化贴图（无外链资源） ════════════════ */
+
+function canvas2d(w, h) {
+  const c = document.createElement('canvas');
+  c.width = w; c.height = h;
+  return [c, c.getContext('2d')];
+}
+
+/** 在画布上平铺绘制随机软斑，令贴图四边可以无缝相接 */
+function tileableBlobs(g, size, count, radius, jitter, fill) {
+  for (let i = 0; i < count; i++) {
+    const x = Math.random() * size;
+    const y = Math.random() * size;
+    const r = radius[0] + Math.random() * (radius[1] - radius[0]);
+    const v = jitter[0] + Math.random() * (jitter[1] - jitter[0]);
+    g.fillStyle = fill(v);
+    for (const ox of [-size, 0, size]) {
+      for (const oy of [-size, 0, size]) {
+        g.beginPath();
+        g.arc(x + ox, y + oy, r, 0, Math.PI * 2);
+        g.fill();
+      }
+    }
+  }
+}
+
+/** 高度图 → 法线贴图 */
+function heightToNormal(canvas, strength) {
+  const w = canvas.width, h = canvas.height;
+  const src = canvas.getContext('2d').getImageData(0, 0, w, h).data;
+  const [out, og] = canvas2d(w, h);
+  const img = og.createImageData(w, h);
+  const at = (x, y) => src[(((y + h) % h) * w + ((x + w) % w)) * 4] / 255;
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const dx = (at(x + 1, y) - at(x - 1, y)) * strength;
+      const dy = (at(x, y + 1) - at(x, y - 1)) * strength;
+      let nx = -dx, ny = -dy, nz = 1;
+      const len = Math.hypot(nx, ny, nz) || 1;
+      nx /= len; ny /= len; nz /= len;
+      const i = (y * w + x) * 4;
+      img.data[i]     = (nx * 0.5 + 0.5) * 255;
+      img.data[i + 1] = (ny * 0.5 + 0.5) * 255;
+      img.data[i + 2] = (nz * 0.5 + 0.5) * 255;
+      img.data[i + 3] = 255;
+    }
+  }
+  og.putImageData(img, 0, 0);
+  return out;
+}
+
+/** 台呢：细密绒毛的法线 + 一点点织纹明暗 */
+function makeClothMaps() {
+  const size = 256;
+  const [height, hg] = canvas2d(size, size);
+  hg.fillStyle = '#808080';
+  hg.fillRect(0, 0, size, size);
+  tileableBlobs(hg, size, 900, [0.8, 2.6], [-40, 40], v => `rgb(${128 + v},${128 + v},${128 + v})`);
+
+  const [blurred, bg] = canvas2d(size, size);
+  bg.filter = 'blur(1.4px)';
+  bg.drawImage(height, 0, 0);
+
+  const normal = new THREE.CanvasTexture(heightToNormal(blurred, 2.2));
+  normal.wrapS = normal.wrapT = THREE.RepeatWrapping;
+  normal.colorSpace = THREE.NoColorSpace;
+
+  // 织纹：横竖各一条很淡的经纬线
+  const [c, g] = canvas2d(size, size);
+  g.fillStyle = '#f0f0f0';
+  g.fillRect(0, 0, size, size);
+  for (let i = 0; i < size; i += 2) {
+    g.fillStyle = 'rgba(0,0,0,0.045)';
+    g.fillRect(i, 0, 1, size);
+    g.fillStyle = 'rgba(255,255,255,0.05)';
+    g.fillRect(0, i, size, 1);
+  }
+  const weave = new THREE.CanvasTexture(c);
+  weave.wrapS = weave.wrapT = THREE.RepeatWrapping;
+  weave.colorSpace = THREE.SRGBColorSpace;
+
+  return { normal, weave };
+}
+
+/** 木纹：沿 x 方向的年轮线 */
+function makeWoodTexture() {
+  const w = 512, h = 512;
+  const [c, g] = canvas2d(w, h);
+  g.fillStyle = '#2a1911';
+  g.fillRect(0, 0, w, h);
+
+  for (let i = 0; i < 380; i++) {
+    const y0 = Math.random() * h;
+    const amp = 1.5 + Math.random() * 9;
+    const freq = 0.004 + Math.random() * 0.012;
+    const light = Math.random() > 0.42;
+    const alpha = (light ? 0.03 : 0.04) + Math.random() * 0.1;
+    g.strokeStyle = light ? `rgba(126,78,46,${alpha})` : `rgba(8,4,2,${alpha})`;
+    g.lineWidth = 0.5 + Math.random() * 2.4;
+    g.beginPath();
+    for (let x = 0; x <= w; x += 6) {
+      const y = y0 + Math.sin(x * freq + i * 1.7) * amp;
+      if (x === 0) g.moveTo(x, y); else g.lineTo(x, y);
+    }
+    g.stroke();
+  }
+
+  const grad = g.createLinearGradient(0, 0, 0, h);
+  grad.addColorStop(0, 'rgba(255,220,190,0.07)');
+  grad.addColorStop(0.5, 'rgba(0,0,0,0.10)');
+  grad.addColorStop(1, 'rgba(255,220,190,0.05)');
+  g.fillStyle = grad;
+  g.fillRect(0, 0, w, h);
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 8;
+  return tex;
+}
+
+/** 程序生成的环境贴图：黑房间里两盏顶灯，给球提供高光与环境反射 */
+function makeEnvTexture() {
+  const w = 1024, h = 512;
+  const [c, g] = canvas2d(w, h);
+
+  const bg = g.createLinearGradient(0, 0, 0, h);
+  bg.addColorStop(0, '#05070b');
+  bg.addColorStop(0.45, '#070b10');
+  bg.addColorStop(0.75, '#0a1410');
+  bg.addColorStop(1, '#04080a');
+  g.fillStyle = bg;
+  g.fillRect(0, 0, w, h);
+
+  // 台呢的绿色回光
+  const bounce = g.createRadialGradient(w * 0.5, h * 0.86, 0, w * 0.5, h * 0.86, w * 0.42);
+  bounce.addColorStop(0, 'rgba(30,86,60,0.30)');
+  bounce.addColorStop(1, 'rgba(30,86,60,0)');
+  g.fillStyle = bounce;
+  g.fillRect(0, 0, w, h);
+
+  // 两盏灯
+  for (const cx of [w * 0.25, w * 0.75]) {
+    const halo = g.createRadialGradient(cx, h * 0.1, 0, cx, h * 0.1, 190);
+    halo.addColorStop(0, 'rgba(255,244,224,0.95)');
+    halo.addColorStop(0.16, 'rgba(255,236,205,0.55)');
+    halo.addColorStop(0.55, 'rgba(255,226,190,0.10)');
+    halo.addColorStop(1, 'rgba(255,226,190,0)');
+    g.fillStyle = halo;
+    g.fillRect(0, 0, w, h);
+  }
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.mapping = THREE.EquirectangularReflectionMapping;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+/* ════════════════ 04 · 场景装配 ════════════════ */
+
+const U = 0.001;                       // 毫米 → 米（渲染层唯一的单位换算）
+const m = mm => mm * 0.001;
+const CLAMP = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+
+const canvas = document.getElementById('scene');
+
+function buildScene(renderer) {
+  const scene = new THREE.Scene();
+  scene.fog = new THREE.FogExp2(0x04060a, 0.055);
+
+  /* ── 材质 ── */
+  const cloth = makeClothMaps();
+  cloth.normal.repeat.set(1 / 300, 1 / 300);
+  cloth.weave.repeat.set(1 / 26, 1 / 26);
+
+  const clothMat = new THREE.MeshStandardMaterial({
+    color: 0x0a5a3d,
+    map: cloth.weave,
+    normalMap: cloth.normal,
+    normalScale: new THREE.Vector2(0.5, 0.5),
+    roughness: 0.94,
+    metalness: 0,
+    envMapIntensity: 0.25,
+  });
+
+  const cushionMat = new THREE.MeshStandardMaterial({
+    color: 0x0a5c3f,
+    map: cloth.weave,
+    normalMap: cloth.normal,
+    normalScale: new THREE.Vector2(0.4, 0.4),
+    roughness: 0.96,
+    metalness: 0,
+    envMapIntensity: 0.2,
+  });
+
+  const woodTex = makeWoodTexture();
+  woodTex.repeat.set(2.2, 1.1);
+  const woodMat = new THREE.MeshPhysicalMaterial({
+    color: 0x6b3d1e,
+    map: woodTex,
+    roughness: 0.88,
+    metalness: 0,
+    clearcoat: 0,
+    envMapIntensity: 0.02,
+  });
+
+  const pocketMat = new THREE.MeshStandardMaterial({
+    color: 0x05070a, roughness: 0.98, metalness: 0, side: THREE.DoubleSide,
+  });
+  const rimMat = new THREE.MeshStandardMaterial({
+    color: 0x14161a, roughness: 0.55, metalness: 0.65, envMapIntensity: 0.8,
+  });
+
+  /* ── 台呢（带六个袋口洞的板） ── */
+  const bedShape = new THREE.Shape();
+  const px = HALF_L + T.clothPad, pz = HALF_W + T.clothPad;
+  bedShape.moveTo(m(-px), m(-pz));
+  bedShape.lineTo(m(px), m(-pz));
+  bedShape.lineTo(m(px), m(pz));
+  bedShape.lineTo(m(-px), m(pz));
+  bedShape.closePath();
+  for (const p of POCKETS) {
+    const hole = new THREE.Path();
+    hole.absarc(m(p.x), m(p.z), m(p.r), 0, Math.PI * 2, true);
+    bedShape.holes.push(hole);
+  }
+  const bedGeo = new THREE.ExtrudeGeometry(bedShape, {
+    depth: m(T.bedThickness), bevelEnabled: false, curveSegments: 28,
+  });
+  bedGeo.rotateX(Math.PI / 2);          // 形状的 y 变成世界的 z，挤出方向朝下
+  const bed = new THREE.Mesh(bedGeo, clothMat);
+  bed.receiveShadow = true;
+  scene.add(bed);
+
+  /* ── 库皮与木框 ── */
+  /** 由鼻尖线 a→b 生成 [前缘, 后缘] 四个角点 */
+  function edges(a, b, n, depth) {
+    const dx = b.x - a.x, dz = b.z - a.z;
+    const len = Math.hypot(dx, dz);
+    const t = { x: dx / len, z: dz / len };
+    return {
+      front0: { x: a.x, z: a.z },
+      front1: { x: b.x, z: b.z },
+      back0: { x: a.x + (t.x + n.x) * depth, z: a.z + (t.z + n.z) * depth },
+      back1: { x: b.x + (-t.x + n.x) * depth, z: b.z + (-t.z + n.z) * depth },
+    };
+  }
+
+  function extrudePolygon(points, height, yBase, material, bevel) {
+    const shape = new THREE.Shape();
+    points.forEach((p, i) => (i === 0 ? shape.moveTo(m(p.x), m(p.z)) : shape.lineTo(m(p.x), m(p.z))));
+    shape.closePath();
+    const b = bevel || 0;
+    const geo = new THREE.ExtrudeGeometry(shape, {
+      depth: m(height),
+      bevelEnabled: b > 0,
+      bevelThickness: m(b),
+      bevelSize: m(b),
+      bevelSegments: 2,
+      curveSegments: 8,
+    });
+    geo.rotateX(Math.PI / 2);           // 挤出方向朝下
+    const mesh = new THREE.Mesh(geo, material);
+    mesh.position.y = m(yBase + height);
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    return mesh;
+  }
+
+  for (const seg of CUSHION_SEGMENTS) {
+    const e = edges(seg.a, seg.b, seg.n, T.cushionDepth);
+    scene.add(extrudePolygon([e.front0, e.front1, e.back1, e.back0], T.noseHeight, 0, cushionMat, 3.5));
+  }
+
+  /* ── 木框：一整圈，袋口处按弧线切边 ── */
+  {
+    const ox = HALF_L + T.cushionDepth + T.railWidth;
+    const oz = HALF_W + T.cushionDepth + T.railWidth;
+    const shape = new THREE.Shape();
+    shape.moveTo(m(-ox), m(-oz));
+    shape.lineTo(m(ox), m(-oz));
+    shape.lineTo(m(ox), m(oz));
+    shape.lineTo(m(-ox), m(oz));
+    shape.closePath();
+
+    const hole = new THREE.Path();
+    railInnerContour().forEach((p, i) => (i === 0 ? hole.moveTo(m(p.x), m(p.z)) : hole.lineTo(m(p.x), m(p.z))));
+    hole.closePath();
+    shape.holes.push(hole);
+
+    const geo = new THREE.ExtrudeGeometry(shape, {
+      depth: m(T.railHeight),
+      bevelEnabled: true,
+      bevelThickness: m(1.5), bevelSize: m(1.5), bevelSegments: 2, curveSegments: 4,
+    });
+    geo.rotateX(Math.PI / 2);
+    const ring = new THREE.Mesh(geo, woodMat);
+    ring.position.y = m(T.railHeight);
+    ring.castShadow = true;
+    ring.receiveShadow = true;
+    scene.add(ring);
+  }
+
+  /* ── 袋口：暗筒 + 一圈金属边 ── */
+  for (const p of POCKETS) {
+    const tube = new THREE.Mesh(
+      new THREE.CylinderGeometry(m(p.r), m(p.r * 0.82), m(76), 32, 1, true),
+      pocketMat,
+    );
+    tube.position.set(m(p.x), m(-38), m(p.z));
+    scene.add(tube);
+
+    const rim = new THREE.Mesh(new THREE.TorusGeometry(m(p.r * 0.97), m(3.4), 10, 40), rimMat);
+    rim.rotation.x = Math.PI / 2;
+    rim.position.set(m(p.x), m(-1.5), m(p.z));
+    scene.add(rim);
+
+    // 袋底：封住筒口，否则能透过袋口看到裙板
+    const bottom = new THREE.Mesh(new THREE.CircleGeometry(m(p.r * 0.82), 24), pocketMat);
+    bottom.rotation.x = -Math.PI / 2;
+    bottom.position.set(m(p.x), m(-75), m(p.z));
+    scene.add(bottom);
+  }
+
+  /* ── 裙板与桌腿 ── */
+  const frameX = HALF_L + T.cushionDepth + T.railWidth;
+  const frameZ = HALF_W + T.cushionDepth + T.railWidth;
+
+  const apronMat = new THREE.MeshStandardMaterial({
+    color: 0x1b0f08, map: woodTex, roughness: 0.72, metalness: 0, envMapIntensity: 0.04,
+  });
+  const apron = new THREE.Mesh(
+    new THREE.BoxGeometry(m(frameX * 2 - 30), m(T.apronDrop), m(frameZ * 2 - 30)),
+    apronMat,
+  );
+  apron.position.y = m(-T.bedThickness - T.apronDrop / 2);
+  apron.castShadow = true;
+  apron.receiveShadow = true;
+  scene.add(apron);
+
+  const legGeo = new THREE.BoxGeometry(m(150), m(T.legHeight), m(150));
+  for (const [lx, lz] of [[-1, -1], [-1, 1], [1, -1], [1, 1], [0, -1], [0, 1]]) {
+    const leg = new THREE.Mesh(legGeo, apronMat);
+    leg.position.set(m(lx * (frameX - 260)), m(-T.bedThickness - T.apronDrop - T.legHeight / 2 + 2), m(lz * (frameZ - 190)));
+    leg.castShadow = true;
+    scene.add(leg);
+  }
+
+  const floor = new THREE.Mesh(
+    new THREE.PlaneGeometry(40, 40),
+    new THREE.MeshStandardMaterial({ color: 0x090c10, roughness: 0.96, metalness: 0 }),
+  );
+  floor.rotation.x = -Math.PI / 2;
+  floor.position.y = m(-T.bedThickness - T.apronDrop - T.legHeight + 2);
+  floor.receiveShadow = true;
+  scene.add(floor);
+
+  /* ── 22 颗球 ── */
+  const ballGeo = new THREE.SphereGeometry(m(BALL_R), 40, 28);
+  const ballMeshes = new Map();
+  for (const b of LAYOUT) {
+    const mat = new THREE.MeshPhysicalMaterial({
+      color: b.hex,
+      roughness: 0.13,
+      metalness: 0,
+      clearcoat: 1,
+      clearcoatRoughness: 0.055,
+      envMapIntensity: 1.7,
+    });
+    const mesh = new THREE.Mesh(ballGeo, mat);
+    mesh.position.set(m(b.x), m(BALL_R) + 0.0002, m(b.z));
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    scene.add(mesh);
+    ballMeshes.set(b.id, mesh);
+  }
+
+  /* ── 灯光 ── */
+  scene.add(new THREE.HemisphereLight(0x223547, 0x05080a, 0.16));
+
+  const fill = new THREE.DirectionalLight(0x9b7a5c, 0.2);
+  fill.position.set(m(-2200), m(2400), m(1500));
+  scene.add(fill);
+
+  for (const side of [-1, 1]) {
+    const spot = new THREE.SpotLight(0xfff2dd, 26, 0, 0.95, 0.7, 2);
+    spot.position.set(m(side * 1100), m(1700), 0);
+    spot.castShadow = true;
+    spot.shadow.mapSize.set(2048, 2048);
+    spot.shadow.camera.near = 0.5;
+    spot.shadow.camera.far = 4.2;
+    spot.shadow.bias = -0.0008;
+    spot.shadow.normalBias = 0.012;
+    spot.shadow.radius = 3;
+    const target = new THREE.Object3D();
+    target.position.set(m(side * 1100), 0, 0);
+    scene.add(target, spot);
+    spot.target = target;
+  }
+
+  /* ── 环境反射 ── */
+  const envTex = makeEnvTexture();
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  const envRT = pmrem.fromEquirectangular(envTex);
+  scene.environment = envRT.texture;
+  envTex.dispose();
+  pmrem.dispose();
+
+  return { scene, ballMeshes };
+}
+
+/* ════════════════ 05 · 相机与交互 ════════════════ */
+
+const orbit = { yaw: 0.95, pitch: 0.74, dist: 5.4, target: new THREE.Vector3(0, m(60), 0) };
+
+function placeCamera(camera) {
+  const cp = Math.cos(orbit.pitch), sp = Math.sin(orbit.pitch);
+  camera.position.set(
+    orbit.target.x + orbit.dist * cp * Math.cos(orbit.yaw),
+    orbit.target.y + orbit.dist * sp,
+    orbit.target.z + orbit.dist * cp * Math.sin(orbit.yaw),
+  );
+  camera.lookAt(orbit.target);
+}
+
+function bindOrbit(camera) {
+  const drag = { active: false, x: 0, y: 0 };
+
+  canvas.addEventListener('pointerdown', e => {
+    drag.active = true;
+    drag.x = e.clientX;
+    drag.y = e.clientY;
+    canvas.setPointerCapture(e.pointerId);
+    canvas.style.cursor = 'grabbing';
+  });
+
+  canvas.addEventListener('pointermove', e => {
+    if (!drag.active) return;
+    orbit.yaw -= (e.clientX - drag.x) * 0.0062;
+    orbit.pitch = CLAMP(orbit.pitch + (e.clientY - drag.y) * 0.005, 0.10, 1.45);
+    drag.x = e.clientX;
+    drag.y = e.clientY;
+    placeCamera(camera);
+  });
+
+  const release = e => {
+    if (!drag.active) return;
+    drag.active = false;
+    if (e.pointerId !== undefined && canvas.hasPointerCapture(e.pointerId)) {
+      canvas.releasePointerCapture(e.pointerId);
+    }
+    canvas.style.cursor = 'grab';
+  };
+  canvas.addEventListener('pointerup', release);
+  canvas.addEventListener('pointercancel', release);
+  canvas.style.cursor = 'grab';
+
+  canvas.addEventListener('wheel', e => {
+    e.preventDefault();
+    orbit.dist = CLAMP(orbit.dist * Math.exp(e.deltaY * 0.0011), 1.6, 9);
+    placeCamera(camera);
+  }, { passive: false });
+}
+
+/* ════════════════ 06 · 启动 ════════════════ */
+
+function renderTestReport() {
+  const host = document.getElementById('tests');
+  host.classList.add('show');
+  document.getElementById('hint').style.display = 'none';
+  const bootEl = document.getElementById('boot');
+  bootEl.style.display = 'none';
+
+  const pass = suite.passed, fail = suite.failed;
+  const head = document.createElement('div');
+  head.innerHTML =
+    `<h1>Snooker · 页面内测试</h1>` +
+    `<p class="sum">${fail === 0
+      ? `<b class="pass">全部通过</b> — ${pass} 个用例`
+      : `<b class="fail">${fail} 个用例失败</b> — 通过 ${pass}`}</p>` +
+    `<p class="meta">three.js r160 · 无构建链 · 直接刷新页面重跑</p>`;
+
+  const list = document.createElement('ul');
+  for (const r of suite.results) {
+    const li = document.createElement('li');
+    li.innerHTML = `<span class="tag ${r.ok ? 'pass' : 'fail'}">${r.ok ? 'PASS' : 'FAIL'}</span>${r.name}` +
+      (r.ok ? '' : `<div class="err">${r.err}</div>`);
+    list.appendChild(li);
+  }
+
+  const back = document.createElement('a');
+  back.className = 'back';
+  back.href = '?';
+  back.textContent = '← 回到球桌';
+
+  host.replaceChildren(head, list, back);
+  console.log(`[test] ${pass} passed, ${fail} failed`);
+  if (fail > 0) console.table(suite.results.filter(r => !r.ok));
+}
+
+function boot() {
+  const bootEl = document.getElementById('boot');
+  let renderer;
+  try {
+    renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+  } catch (err) {
+    bootEl.innerHTML = `<span>这台机器的浏览器开不了 WebGL</span><span class="err">${err.message}</span>`;
+    return;
+  }
+
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  renderer.setSize(window.innerWidth, window.innerHeight, false);
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1.05;
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+
+  const camera = new THREE.PerspectiveCamera(38, window.innerWidth / window.innerHeight, 0.08, 60);
+  const { scene, ballMeshes } = buildScene(renderer);
+  placeCamera(camera);
+  bindOrbit(camera);
+
+  window.addEventListener('resize', () => {
+    camera.aspect = window.innerWidth / window.innerHeight;
+    camera.updateProjectionMatrix();
+    renderer.setSize(window.innerWidth, window.innerHeight, false);
+  });
+
+  let firstFrame = true;
+  renderer.setAnimationLoop(() => {
+    renderer.render(scene, camera);
+    if (firstFrame) {
+      firstFrame = false;
+      bootEl.classList.add('gone');
+    }
+  });
+
+  window.snooker = {
+    T, SPOTS, POCKETS, LAYOUT, initialLayout, redRack, railInnerContour,
+    scene, camera, orbit, renderer, ballMeshes,
+    test: runSuite,
+  };
+}
+
+/* ── 入口 ── */
+const params = new URLSearchParams(location.search);
+runSuite();                      // 常量必须永远正确，所以每次加载都先验一遍
+if (params.has('test')) {
+  renderTestReport();
+} else {
+  boot();
+  if (suite.failed > 0) console.warn(`[test] ${suite.failed} 个用例失败，访问 ?test 查看详情`);
+}
+</script>
+</body>
+</html>
