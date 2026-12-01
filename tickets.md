@@ -16,7 +16,7 @@ Work the **frontier**: any ticket whose blockers are all done. For a purely line
 
 ## 1. 球桌与常量
 
-**What to build:** 双击 `snooker.html`（联网）就看到一张按官方尺寸生成的 12ft 斯诺克桌，22 颗球摆在正确位置，昏暗球房里两盏顶灯把台面照亮。同时 `?test` 已经能跑（0 个用例），为后面所有验证提供接缝。
+**What to build:** 双击 `snooker.html`（联网）就看到一张按官方尺寸生成的 12ft 斯诺克桌，22 颗球摆在正确位置，昏暗球房里两盏顶灯把台面照亮。同时 `?test` 已经能跑，为后面所有验证提供接缝。
 
 **Blocked by:** None — can start immediately.
 
@@ -25,7 +25,7 @@ Work the **frontier**: any ticket whose blockers are all done. For a purely line
 - [x] 15 颗红球成三角、6 颗彩球在各自点位、母球在 D 区内
 - [x] 灯光为"昏暗球房 + 两盏顶灯"，台面是画面唯一亮区；球面高光形状正确、有环境反射
 - [x] 1440p 下稳定 60fps（实测 56 draw calls / 56k 三角面，真实 GPU 未实测）
-- [x] 访问 `?test` 显示套件就绪与 PASS/FAIL 计数（当前 0 用例）
+- [x] 访问 `?test` 显示套件就绪与 PASS/FAIL 计数（交付时 12 个用例）
 
 ## 2. 物理内核与一次出杆
 
@@ -33,12 +33,12 @@ Work the **frontier**: any ticket whose blockers are all done. For a purely line
 
 **Blocked by:** 1. 球桌与常量
 
-- [ ] 点击台面即可把母球朝点击方向推出（临时输入，第 3 票会替换掉）
-- [ ] 球撞球按弹性分离，不重叠、不抖动、不互相爬叠
-- [ ] 球吃库反弹并因摩擦逐渐减速，最终被明确判定为静止
-- [ ] 球进袋后从台面移除，不再参与任何碰撞
-- [ ] 全力击球不会穿过另一颗球，也不会穿过库边
-- [ ] 同一摆位 + 同一出杆描述，两次运行结果完全一致
+- [x] 点击台面即可把母球朝点击方向推出（临时输入，第 3 票会替换掉）
+- [x] 球撞球按弹性分离，不重叠、不抖动、不互相爬叠
+- [x] 球吃库反弹并因摩擦逐渐减速，最终被明确判定为静止
+- [x] 球进袋后从台面移除，不再参与任何碰撞
+- [x] 全力击球不会穿过另一颗球，也不会穿过库边
+- [x] 同一摆位 + 同一出杆描述，两次运行结果完全一致
 
 ## 3. 杆与塞：出杆机制
 

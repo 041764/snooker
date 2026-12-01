@@ -55,7 +55,7 @@
 </head>
 <body>
 <canvas id="scene"></canvas>
-<div id="hint">拖拽环绕 · 滚轮缩放 · <a href="?test">?test</a> 跑测试</div>
+<div id="hint">点台面出杆（近软远硬） · 拖拽环绕 · 滚轮缩放 · R 复位 · <a href="?test">?test</a> 跑测试</div>
 <div id="boot"><span>正在搭台</span><span class="err" id="boot-err"></span></div>
 <section id="tests"></section>
 
@@ -204,7 +204,346 @@ function initialLayout() {
   return balls;
 }
 
-/* ════════════════ 02 · 页面内测试套件 ════════════════
+/* ════════════════ 02 · 物理内核 ════════════════
+   纯数据进、纯数据出：不碰 DOM、不碰 WebGL、不读全局状态。
+   单位一律毫米 / 秒；渲染层负责乘 U 换成米。
+
+   一杆一次性算到全台静止（simulateShot），而不是让渲染帧去喂物理。
+   于是「同一摆位 + 同一出杆描述必得同一结果」由构造保证，与显示器帧率无关；
+   渲染层只负责把算好的轨迹按时间播出来。
+
+   参数是暂定值，M2 人工手感关口统一调，调好的表会挪到文件顶部。 */
+
+const PHYS = Object.freeze({
+  dt: 1 / 240,          // 固定积分步长（秒）
+  maxTime: 20,          // 一杆最长模拟时长（秒），防死循环
+  sampleEvery: 2,       // 每 N 步采一帧轨迹 → 120Hz 回放
+  m: 0.142,             // 球质量（kg）
+  g: 9810,              // 重力加速度（mm/s²）
+  muSlide: 0.20,        // 滑动摩擦系数
+  muRoll: 0.025,        // 滚动摩擦系数
+  muSpin: 0.35,         // 竖向自旋（塞）的自衰减（1/s）
+  eBall: 0.95,          // 球–球恢复系数
+  muBall: 0.06,         // 球–球切向摩擦（产生 throw）
+  eCushion: 0.80,       // 球–库恢复系数
+  muCushion: 0.20,      // 球–库切向摩擦（侧旋改反弹角）
+  maxSpeed: 8000,       // 满力出球速度（mm/s）
+  tipLimit: 0.72,       // 击球点最大偏移（× 球半径，再大就滑杆了）
+  squirt: 0.042,        // 满偏移加塞导致的出球方向偏转（弧度）
+  restSpeed: 3,         // 低于此速度判定静止（mm/s）
+  slipEps: 0.5,         // 低于此滑移判定已转为纯滚动（mm/s）
+});
+
+const CLAMP = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+
+/* ── 三维小工具：只用于碰撞与力矩，不在积分热循环里 ── */
+const v3 = (x, y, z) => ({ x, y, z });
+const vDot = (a, b) => a.x * b.x + a.y * b.y + a.z * b.z;
+const vCross = (a, b) => v3(
+  a.y * b.z - a.z * b.y,
+  a.z * b.x - a.x * b.z,
+  a.x * b.y - a.y * b.x,
+);
+const vLen = a => Math.hypot(a.x, a.y, a.z);
+
+/** 绕世界 y 轴旋转 ang（弧度为右手正方向），只用于水平面 */
+function yawRotate(vx, vz, ang) {
+  const c = Math.cos(ang), s = Math.sin(ang);
+  return { x: vx * c + vz * s, z: -vx * s + vz * c };
+}
+
+/** 摆位 → 可积分的球状态。角速度三轴全开，第 3 票的拉杆 / 塞都靠它。 */
+function initBody(b) {
+  return {
+    id: b.id, kind: b.kind, value: b.value,
+    x: b.x, z: b.z,
+    vx: 0, vz: 0,
+    wx: 0, wy: 0, wz: 0,     // 角速度：wx 绕台长轴，wy 绕竖轴（塞），wz 绕台宽轴
+    onTable: true,
+    pocket: null,
+  };
+}
+
+/* ── 出杆：出杆描述 → 线速度 + 三轴角速度 ──
+   shot = { yaw, power, elevation, spin:{x,y} }
+   第 2 票只从点击喂 yaw / power，其余留给第 3 票的杆后视角。 */
+function strikeCue(cue, shot) {
+  const power = CLAMP(shot.power == null ? 0 : shot.power, 0, 1);
+  const elev = CLAMP(shot.elevation || 0, 0, 60) * Math.PI / 180;
+  const side = CLAMP(shot.spin ? shot.spin.x : 0, -1, 1);
+  const vert = CLAMP(shot.spin ? shot.spin.y : 0, -1, 1);
+  if (power <= 0) return 0;
+
+  const yaw = shot.yaw || 0;
+  const v0 = power * PHYS.maxSpeed;
+  const R = BALL_R;
+
+  // 杆身指向：抬杆 e 度时朝台面扎下去
+  const d = v3(Math.cos(yaw) * Math.cos(elev), -Math.sin(elev), Math.sin(yaw) * Math.cos(elev));
+  const s = v3(-Math.sin(yaw), 0, Math.cos(yaw));   // 沿杆看出去的右手方向
+  const q = vCross(s, d);                           // 杆平面内的「上」
+
+  // ω = (c × J)/I，c = -R·d + a·s + b·q，J = m·v0·d
+  const a = side * PHYS.tipLimit * R;
+  const b = vert * PHYS.tipLimit * R;
+  const k = 2.5 * v0 / (R * R);                     // m·v0 / I，I = 0.4·m·R²
+  const qd = vCross(q, d);
+  cue.wx = k * (a * q.x + b * qd.x);
+  cue.wy = k * (a * q.y + b * qd.y);
+  cue.wz = k * (a * q.z + b * qd.z);
+
+  // squirt：皮头偏离中心时母球朝反侧偏出去，抬杆会放大
+  const sq = PHYS.squirt * side * (1 + Math.sin(elev) * 1.2);
+  const dir = yawRotate(Math.cos(yaw), Math.sin(yaw), sq);
+  cue.vx = v0 * dir.x;
+  cue.vz = v0 * dir.z;
+  return v0;
+}
+
+/* ── 单球积分：滑滚转化 + 摩擦 + 自旋衰减 ──
+   接触点速度 u = (vx + wz·R, vz - wx·R)。u 不为零就在滑动，摩擦同时改变
+   线速度与角速度；u 归零即转入纯滚动，此后按滚动摩擦减速。
+
+   关键：本步的摩擦冲量必须封顶在「刚好消掉滑移」上。否则滑移很小时
+   摩擦会每步过冲、符号翻转，形成周期 2 的极限环 —— 线速度净变化为零，
+   球就永远停不下来。（u 的衰减率是 3.5·μs·g，所以 dv = u/3.5 刚好归零。） */
+function integrateBall(b, h) {
+  const R = BALL_R;
+  const g = PHYS.g;
+  const ux = b.vx + b.wz * R;
+  const uz = b.vz - b.wx * R;
+  const slip = Math.hypot(ux, uz);
+
+  if (slip > PHYS.slipEps) {
+    const dv = Math.min(PHYS.muSlide * g * h, slip / 3.5);   // 线速度变化量
+    const dw = dv / (0.4 * R);                               // 对应的角速度变化量
+    b.vx -= dv * (ux / slip);
+    b.vz -= dv * (uz / slip);
+    b.wx += dw * (uz / slip);
+    b.wz -= dw * (ux / slip);
+  } else {
+    b.wx = b.vz / R;
+    b.wz = -b.vx / R;
+    const sp = Math.hypot(b.vx, b.vz);
+    if (sp > 0) {
+      const f = Math.max(0, sp - PHYS.muRoll * g * h) / sp;
+      b.vx *= f;
+      b.vz *= f;
+      b.wx = b.vz / R;
+      b.wz = -b.vx / R;
+    }
+  }
+
+  b.wy *= Math.exp(-PHYS.muSpin * h);
+  b.x += b.vx * h;
+  b.z += b.vz * h;
+}
+
+/* ── 球–球：法向弹性冲量 + 切向摩擦（throw） ── */
+function resolveBallPair(a, b, info) {
+  const D = T.ballDiameter;
+  const dx = b.x - a.x, dz = b.z - a.z;
+  const d2 = dx * dx + dz * dz;
+  if (d2 >= D * D || d2 < 1e-12) return;
+
+  const d = Math.sqrt(d2);
+  const nx = dx / d, nz = dz / d;
+
+  // 先把重叠推开，否则下一帧还在重叠里
+  const push = (D - d) * 0.5 + 1e-4;
+  a.x -= nx * push; a.z -= nz * push;
+  b.x += nx * push; b.z += nz * push;
+
+  const vn = (a.vx - b.vx) * nx + (a.vz - b.vz) * nz;
+  if (vn <= 0) return;                        // 已经在分开，不重复施加冲量
+
+  if (info && info.firstContact === null && (a.id === 'cue' || b.id === 'cue')) {
+    info.firstContact = a.id === 'cue' ? b.id : a.id;
+  }
+
+  const m = PHYS.m, R = BALL_R, I = 0.4 * m * R * R;
+  const jn = (1 + PHYS.eBall) * vn * m * 0.5;
+  a.vx -= (jn * nx) / m; a.vz -= (jn * nz) / m;
+  b.vx += (jn * nx) / m; b.vz += (jn * nz) / m;
+
+  // 接触点表面速度之差 → 切向摩擦，这是 throw 的来源
+  const cax = R * nx, caz = R * nz;
+  const cbx = -R * nx, cbz = -R * nz;
+  const ux = (a.vx + a.wy * caz) - (b.vx + b.wy * cbz);
+  const uy = (a.wz * cax - a.wx * caz) - (b.wz * cbx - b.wx * cbz);
+  const uz = (a.vz - a.wy * cax) - (b.vz - b.wy * cbx);
+  const un = ux * nx + uz * nz;
+  const tx = ux - un * nx;
+  const tz = uz - un * nz;
+  const tl = Math.hypot(tx, uy, tz);
+  if (tl < 1e-9) return;
+
+  const jtMag = Math.min(PHYS.muBall * jn, (tl * m) / 7);
+  const px = (-tx / tl) * jtMag;
+  const py = (-uy / tl) * jtMag;
+  const pz = (-tz / tl) * jtMag;
+
+  a.vx += px / m; a.vz += pz / m;
+  b.vx -= px / m; b.vz -= pz / m;
+
+  // 两个球的力矩恰好相同：Δω = (R·n × P)/I
+  const tq = vCross(v3(R * nx, 0, R * nz), v3(px, py, pz));
+  a.wx += tq.x / I; a.wy += tq.y / I; a.wz += tq.z / I;
+  b.wx += tq.x / I; b.wy += tq.y / I; b.wz += tq.z / I;
+}
+
+/* ── 球–库：库鼻线当胶囊（端点圆角即袋口牙齿），法向弹性 + 切向摩擦 ── */
+function resolveCushions(b, info) {
+  const R = BALL_R, m = PHYS.m, I = 0.4 * m * R * R;
+
+  for (const seg of CUSHION_SEGMENTS) {
+    const abx = seg.b.x - seg.a.x, abz = seg.b.z - seg.a.z;
+    const len2 = abx * abx + abz * abz;
+    const tp = CLAMP(((b.x - seg.a.x) * abx + (b.z - seg.a.z) * abz) / len2, 0, 1);
+    const qx = seg.a.x + abx * tp, qz = seg.a.z + abz * tp;
+    let dx = b.x - qx, dz = b.z - qz;
+    let d = Math.hypot(dx, dz);
+    if (d >= R) continue;
+    if (d < 1e-6) { dx = -seg.n.x; dz = -seg.n.z; d = 1; }
+
+    const nx = dx / d, nz = dz / d;          // 库 → 球心（指向台内）
+    b.x += nx * (R - d);
+    b.z += nz * (R - d);
+
+    const vn = b.vx * nx + b.vz * nz;
+    if (vn >= 0) continue;
+    if (info) info.cushionContacts.add(b.id);
+
+    const jn = -(1 + PHYS.eCushion) * vn * m;
+    b.vx += (jn * nx) / m;
+    b.vz += (jn * nz) / m;
+
+    // 切向：库皮抓住球的横向表面速度，侧旋由此改变反弹角
+    const tx = -nz, tz = nx;
+    const cax = -R * nx, caz = -R * nz;
+    const ut = (b.vx + b.wy * caz) * tx + (b.vz - b.wy * cax) * tz;
+    if (Math.abs(ut) < 1e-6) continue;
+
+    const jtMag = Math.min(PHYS.muCushion * Math.abs(jn), (Math.abs(ut) * m) / 3.5);
+    const jt = -Math.sign(ut) * jtMag;
+    b.vx += (jt * tx) / m;
+    b.vz += (jt * tz) / m;
+    b.wy += (R * jt) / I;                    // c × (jt·t) 只有 y 分量
+  }
+}
+
+/* ── 落袋：球心进入袋口圆即捕获，不做「接近就吸进去」的吸附 ── */
+function checkPockets(bodies, tSec, info, pottedAt) {
+  for (const b of bodies) {
+    if (!b.onTable) continue;
+    for (const p of POCKETS) {
+      const dx = b.x - p.x, dz = b.z - p.z;
+      if (dx * dx + dz * dz > p.r * p.r) continue;
+      b.onTable = false;
+      b.vx = b.vz = b.wx = b.wy = b.wz = 0;
+      b.pocket = p.id;
+      info.potted.push(b.id);
+      pottedAt[b.id] = tSec * 1000;
+      break;
+    }
+  }
+}
+
+/* ── 掉出台面的兜底：平面物理不该发生，但被挤穿时要能发现 ── */
+function checkOffTable(bodies, info) {
+  for (const b of bodies) {
+    if (!b.onTable) continue;
+    if (Math.abs(b.x) > HALF_L + BALL_R * 2 || Math.abs(b.z) > HALF_W + BALL_R * 2) {
+      b.onTable = false;
+      b.vx = b.vz = 0;
+      info.offTable.push(b.id);
+    }
+  }
+}
+
+/* ── 物理层唯一入口 ──
+   layout: [{ id, kind, value, x, z, onTable? }]，不会被就地修改
+   shot:   { yaw, power, elevation?, spin?{x,y} }
+   返回 SPEC「核心接缝」约定的击球事件对象，外加渲染/回放用的 track。 */
+function simulateShot(layout, shot) {
+  const bodies = layout.filter(b => b.onTable !== false).map(initBody);
+  const n = bodies.length;
+  const info = { firstContact: null, cushionContacts: new Set(), potted: [], offTable: [] };
+  const pottedAt = Object.create(null);
+
+  const cue = bodies.find(b => b.id === 'cue');
+  const speed0 = cue ? strikeCue(cue, shot || {}) : 0;
+
+  const data = [];
+  const pushFrame = () => { for (const b of bodies) data.push(b.x, b.z); };
+  pushFrame();
+
+  const h0 = PHYS.dt;
+  let t = 0;
+  let step = 0;
+  let running = speed0 > 0;
+
+  while (running && t < PHYS.maxTime) {
+    // 快球按相对位移细分，保证一步走不到半个球
+    let maxV = 0;
+    for (const b of bodies) if (b.onTable) maxV = Math.max(maxV, Math.hypot(b.vx, b.vz));
+    const sub = Math.max(1, Math.ceil((maxV * h0) / (BALL_R * 0.5)));
+    const h = h0 / sub;
+
+    for (let k = 0; k < sub; k++) {
+      for (const b of bodies) if (b.onTable) integrateBall(b, h);
+
+      for (let i = 0; i < n; i++) {
+        const a = bodies[i];
+        if (!a.onTable) continue;
+        for (let j = i + 1; j < n; j++) {
+          if (bodies[j].onTable) resolveBallPair(a, bodies[j], info);
+        }
+      }
+
+      for (const b of bodies) if (b.onTable) resolveCushions(b, info);
+      checkPockets(bodies, t + h, info, pottedAt);   // 位置已推到 t+h，落袋时刻也记 t+h
+      checkOffTable(bodies, info);
+      t += h;
+    }
+
+    // 把慢下来的球钉死，否则会一直爬行到 maxTime
+    for (const b of bodies) {
+      if (!b.onTable) continue;
+      if (Math.hypot(b.vx, b.vz) < PHYS.restSpeed) {
+        b.vx = 0; b.vz = 0; b.wx = 0; b.wz = 0;
+      }
+    }
+
+    step++;
+    if (step % PHYS.sampleEvery === 0) pushFrame();
+    running = bodies.some(b => b.onTable && (b.vx !== 0 || b.vz !== 0));
+  }
+
+  for (const b of bodies) { b.wx = b.wy = b.wz = 0; }
+  pushFrame();
+
+  const finalPositions = Object.create(null);
+  for (const b of bodies) if (b.onTable) finalPositions[b.id] = { x: b.x, z: b.z };
+
+  const frames = data.length / (n * 2) || 1;
+  const frameMs = h0 * 1000 * PHYS.sampleEvery;
+
+  return {
+    shot: shot || {},
+    firstContact: info.firstContact,
+    cushionContacts: [...info.cushionContacts],
+    potted: info.potted,
+    offTable: info.offTable,
+    finalPositions,
+    durationMs: (frames - 1) * frameMs,
+    pottedAt,
+    pocketOf: Object.fromEntries(bodies.filter(b => b.pocket).map(b => [b.id, b.pocket])),
+    track: { frameMs, ids: bodies.map(b => b.id), data: Float32Array.from(data) },
+  };
+}
+
+/* ════════════════ 03 · 页面内测试套件 ════════════════
    没有构建链，所以没有测试框架。这是本项目唯一的自动化验证入口：
    `?test` 跑完全部用例，逐个打印 PASS / FAIL。 */
 
@@ -335,7 +674,161 @@ testCase('袋口圆完整落在台呢范围内（否则袋口内缘会留一圈�
   }
 });
 
-/* ════════════════ 03 · 程序化贴图（无外链资源） ════════════════ */
+/* ── 物理内核：只断言行为，不断言摩擦系数的具体数值 ── */
+
+/** 用简写摆位造一张测试台 */
+function tableOf(list) {
+  return list.map(b => ({
+    id: b.id,
+    kind: b.kind || (b.id === 'cue' ? 'cue' : 'red'),
+    value: b.value == null ? (b.id === 'cue' ? 0 : 1) : b.value,
+    hex: 0xffffff,
+    x: b.x,
+    z: b.z,
+  }));
+}
+
+const trackFrames = res => res.track.data.length / (res.track.ids.length * 2);
+
+function trackAt(res, id, f) {
+  const n = res.track.ids.length;
+  const o = (f * n + res.track.ids.indexOf(id)) * 2;
+  return { x: res.track.data[o], z: res.track.data[o + 1] };
+}
+
+testCase('simulateShot 产出 SPEC 约定的击球事件对象', () => {
+  const r = simulateShot(tableOf([
+    { id: 'cue', x: -800, z: 0 },
+    { id: 'red-0', x: 0, z: 0 },
+  ]), { yaw: 0, power: 0.5 });
+  for (const k of ['shot', 'firstContact', 'cushionContacts', 'potted', 'offTable', 'finalPositions', 'durationMs']) {
+    ok(k in r, `缺少字段 ${k}`);
+  }
+  ok(Array.isArray(r.potted), 'potted 应是数组');
+  ok(Array.isArray(r.cushionContacts), 'cushionContacts 应是数组');
+  ok(typeof r.durationMs === 'number', 'durationMs 应是数字');
+  eq(r.firstContact, 'red-0', '母球第一颗碰到的球');
+});
+
+testCase('不出杆时一颗球都不动', () => {
+  const r = simulateShot(LAYOUT, { yaw: 0.3, power: 0 });
+  eq(r.firstContact, null, '不该碰到任何球');
+  eq(r.potted.length, 0, '不该有球落袋');
+  for (const b of LAYOUT) {
+    const p = r.finalPositions[b.id];
+    ok(p, `${b.id} 不该被移出台面`);
+    near(p.x, b.x, 1e-9, `${b.id} 的 x`);
+    near(p.z, b.z, 1e-9, `${b.id} 的 z`);
+  }
+});
+
+testCase('同一摆位 + 同一出杆描述，两次模拟结果完全一致', () => {
+  const shot = { yaw: 0.41, power: 0.62 };
+  const a = simulateShot(LAYOUT, shot);
+  const b = simulateShot(LAYOUT, shot);
+  eq(a.durationMs, b.durationMs, '模拟时长');
+  eq(a.potted.join(','), b.potted.join(','), '落袋清单');
+  eq(a.firstContact, b.firstContact, '首次接触');
+  const ids = Object.keys(a.finalPositions);
+  eq(ids.length, Object.keys(b.finalPositions).length, '台面球数');
+  for (const id of ids) {
+    near(a.finalPositions[id].x, b.finalPositions[id].x, 1e-9, `${id} 的 x`);
+    near(a.finalPositions[id].z, b.finalPositions[id].z, 1e-9, `${id} 的 z`);
+  }
+  const fa = trackFrames(a);
+  eq(fa, trackFrames(b), '轨迹帧数');
+  for (let i = 0; i < a.track.data.length; i += 97) {
+    eq(a.track.data[i], b.track.data[i], `轨迹第 ${i} 个采样`);
+  }
+});
+
+testCase('满力直击：目标球被打到母球前方（没有穿过去）', () => {
+  const r = simulateShot(tableOf([
+    { id: 'cue', kind: 'cue', x: -1200, z: 0 },
+    { id: 'red-0', kind: 'red', x: -600, z: 0 },
+  ]), { yaw: 0, power: 1 });
+  eq(r.firstContact, 'red-0', '母球第一次碰到的球');
+  const frames = trackFrames(r);
+  let maxAdvance = -Infinity;
+  for (let f = 0; f < frames; f++) maxAdvance = Math.max(maxAdvance, trackAt(r, 'red-0', f).x);
+  ok(maxAdvance > -200, `红球最远只到 x=${maxAdvance.toFixed(0)}，看起来母球直接穿过去了`);
+});
+
+testCase('满力打向库边，球心从不越过库鼻线', () => {
+  const r = simulateShot(tableOf([{ id: 'cue', kind: 'cue', x: 0, z: 0 }]), { yaw: 0, power: 1 });
+  const frames = trackFrames(r);
+  ok(frames > 10, '轨迹帧数太少，这一杆没算够');
+  for (let f = 0; f < frames; f++) {
+    const p = trackAt(r, 'cue', f);
+    ok(Math.abs(p.x) <= HALF_L + 1e-6, `第 ${f} 帧球心 x=${p.x.toFixed(1)} 越过库鼻线 ${HALF_L}`);
+    ok(Math.abs(p.z) <= HALF_W + 1e-6, `第 ${f} 帧球心 z=${p.z.toFixed(1)} 越过库鼻线 ${HALF_W}`);
+  }
+});
+
+testCase('满力开球撞开后，任何两颗球都不重叠', () => {
+  const r = simulateShot(LAYOUT, { yaw: 0, power: 1 });
+  const ids = Object.keys(r.finalPositions);
+  ok(ids.length > 1, '撞开后台面应该还有球');
+  for (let i = 0; i < ids.length; i++) {
+    for (let j = i + 1; j < ids.length; j++) {
+      const a = r.finalPositions[ids[i]], b = r.finalPositions[ids[j]];
+      const d = Math.hypot(a.x - b.x, a.z - b.z);
+      ok(d >= T.ballDiameter - 1e-6, `${ids[i]} 与 ${ids[j]} 重叠（球心距 ${d.toFixed(3)}）`);
+    }
+  }
+});
+
+testCase('球受阻力单调减速，并最终停下', () => {
+  const r = simulateShot(tableOf([{ id: 'cue', kind: 'cue', x: -1200, z: 300 }]), { yaw: 0.6, power: 0.3 });
+  const frames = trackFrames(r);
+  ok(frames > 40, '轨迹帧数太少');
+  ok(r.durationMs < PHYS.maxTime * 1000, `这一杆跑满了 ${PHYS.maxTime}s 上限还没停`);
+
+  // 单帧位移在吃库那一下会因为「帧内掉头」而失真，所以按累计路程测速：
+  // 路程只在球真的走完一段距离时才增加，不受方向反转影响。
+  const path = [0];
+  for (let f = 1; f < frames; f++) {
+    const a = trackAt(r, 'cue', f - 1), b = trackAt(r, 'cue', f);
+    path.push(path[f - 1] + Math.hypot(b.x - a.x, b.z - a.z));
+  }
+
+  const W = 16;
+  const span = (r.track.frameMs / 1000) * W;
+  let prevSpeed = Infinity;
+  for (let f = W; f < frames; f += W) {
+    const sp = (path[f] - path[f - W]) / span;
+    ok(sp <= prevSpeed + 1e-6, `第 ${f} 帧处的窗内均速回升：${prevSpeed.toFixed(1)} → ${sp.toFixed(1)} mm/s`);
+    prevSpeed = sp;
+  }
+
+  const last = trackAt(r, 'cue', frames - 1);
+  const prevF = trackAt(r, 'cue', frames - 2);
+  near(last.x, prevF.x, 1e-6, '最后一帧 x 还在动');
+  near(last.z, prevF.z, 1e-6, '最后一帧 z 还在动');
+});
+
+testCase('球进袋后从台面移除，轨迹就此冻住', () => {
+  // 母球、红球、角袋在同一条 45° 线上
+  const r = simulateShot(tableOf([
+    { id: 'cue', kind: 'cue', x: 1600, z: 700 },
+    { id: 'red-0', kind: 'red', x: 1700, z: 800 },
+  ]), { yaw: Math.PI / 4, power: 0.2 });
+  ok(r.firstContact === 'red-0', '母球应碰到红球');
+  ok(r.potted.includes('red-0'), '红球应落袋');
+  ok(!('red-0' in r.finalPositions), '落袋的球不该留在台面上');
+  ok(r.pottedAt['red-0'] > 0, '应记录落袋时刻');
+
+  const frames = trackFrames(r);
+  const last = trackAt(r, 'red-0', frames - 1);
+  const from = Math.min(frames - 1, Math.ceil(r.pottedAt['red-0'] / r.track.frameMs));
+  for (let f = from; f < frames; f++) {
+    const p = trackAt(r, 'red-0', f);
+    near(p.x, last.x, 1e-6, `落袋后第 ${f} 帧红球仍在动 x`);
+    near(p.z, last.z, 1e-6, `落袋后第 ${f} 帧红球仍在动 z`);
+  }
+});
+
+/* ════════════════ 04 · 程序化贴图（无外链资源） ════════════════ */
 
 function canvas2d(w, h) {
   const c = document.createElement('canvas');
@@ -493,11 +986,10 @@ function makeEnvTexture() {
   return tex;
 }
 
-/* ════════════════ 04 · 场景装配 ════════════════ */
+/* ════════════════ 05 · 场景装配 ════════════════ */
 
 const U = 0.001;                       // 毫米 → 米（渲染层唯一的单位换算）
 const m = mm => mm * 0.001;
-const CLAMP = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 
 const canvas = document.getElementById('scene');
 
@@ -746,7 +1238,7 @@ function buildScene(renderer) {
   return { scene, ballMeshes };
 }
 
-/* ════════════════ 05 · 相机与交互 ════════════════ */
+/* ════════════════ 06 · 相机与交互 ════════════════ */
 
 const orbit = { yaw: 0.95, pitch: 0.74, dist: 5.4, target: new THREE.Vector3(0, m(60), 0) };
 
@@ -760,19 +1252,24 @@ function placeCamera(camera) {
   camera.lookAt(orbit.target);
 }
 
-function bindOrbit(camera) {
-  const drag = { active: false, x: 0, y: 0 };
+/* 左键在本票里兼任两职：拖动则环绕，点一下则出杆。
+   第 3 票会把出杆换走，环绕届时改用右键。 */
+function bindOrbit(camera, onTap) {
+  const drag = { active: false, x: 0, y: 0, sx: 0, sy: 0, moved: 0, t0: 0 };
 
   canvas.addEventListener('pointerdown', e => {
     drag.active = true;
-    drag.x = e.clientX;
-    drag.y = e.clientY;
+    drag.x = drag.sx = e.clientX;
+    drag.y = drag.sy = e.clientY;
+    drag.moved = 0;
+    drag.t0 = performance.now();
     canvas.setPointerCapture(e.pointerId);
     canvas.style.cursor = 'grabbing';
   });
 
   canvas.addEventListener('pointermove', e => {
     if (!drag.active) return;
+    drag.moved = Math.max(drag.moved, Math.hypot(e.clientX - drag.sx, e.clientY - drag.sy));
     orbit.yaw -= (e.clientX - drag.x) * 0.0062;
     orbit.pitch = CLAMP(orbit.pitch + (e.clientY - drag.y) * 0.005, 0.10, 1.45);
     drag.x = e.clientX;
@@ -787,6 +1284,10 @@ function bindOrbit(camera) {
       canvas.releasePointerCapture(e.pointerId);
     }
     canvas.style.cursor = 'grab';
+    // 几乎没动、时间也短 → 当成点击而不是拖拽
+    if (onTap && e.type === 'pointerup' && drag.moved < 6 && performance.now() - drag.t0 < 500) {
+      onTap(e);
+    }
   };
   canvas.addEventListener('pointerup', release);
   canvas.addEventListener('pointercancel', release);
@@ -799,7 +1300,87 @@ function bindOrbit(camera) {
   }, { passive: false });
 }
 
-/* ════════════════ 06 · 启动 ════════════════ */
+/* ════════════════ 07 · 出杆（临时输入）与轨迹回放 ════════════════
+   第 2 票只上「点一下把母球推出去」。第 3 票会把它换成杆后视角 + 后拉蓄力。
+   台面真实状态在这里（毫米），渲染层每帧画的是算好的轨迹。 */
+
+const tableBalls = LAYOUT.map(b => ({ ...b }));
+const play = { active: false, t: 0, result: null, last: null };
+
+function placeMeshes(ballMeshes) {
+  for (const b of tableBalls) {
+    const mesh = ballMeshes.get(b.id);
+    if (!mesh) continue;
+    mesh.visible = b.onTable !== false;
+    mesh.position.x = m(b.x);
+    mesh.position.z = m(b.z);
+  }
+}
+
+function resetTable(ballMeshes) {
+  LAYOUT.forEach((src, i) => {
+    const b = tableBalls[i];
+    b.x = src.x; b.z = src.z; b.onTable = true;
+  });
+  play.active = false;
+  play.result = null;
+  play.last = null;
+  placeMeshes(ballMeshes);
+}
+
+function startShot(yaw, power) {
+  if (play.active) return null;
+  const result = simulateShot(tableBalls, { yaw, power });
+  play.result = result;
+  play.t = 0;
+  play.active = true;
+  return result;
+}
+
+/** 轨迹播完：把结果落回台面真实状态 */
+function settleTable(ballMeshes) {
+  const res = play.result;
+  if (!res) return;
+  for (const b of tableBalls) {
+    const fp = res.finalPositions[b.id];
+    if (fp) { b.x = fp.x; b.z = fp.z; b.onTable = true; }
+    else if (res.track.ids.includes(b.id)) { b.onTable = false; }
+  }
+  play.last = res;
+  play.active = false;
+  play.result = null;
+  placeMeshes(ballMeshes);
+}
+
+function updatePlayback(dtMs, ballMeshes) {
+  const res = play.result;
+  if (!play.active || !res) return;
+
+  const n = res.track.ids.length;
+  const frames = res.track.data.length / (n * 2);
+  const d = res.track.data;
+
+  play.t += dtMs;
+  const ft = play.t / res.track.frameMs;
+  const f0 = CLAMP(Math.floor(ft), 0, frames - 1);
+  const f1 = Math.min(frames - 1, f0 + 1);
+  const k = CLAMP(ft - f0, 0, 1);
+
+  for (let i = 0; i < n; i++) {
+    const id = res.track.ids[i];
+    const mesh = ballMeshes.get(id);
+    if (!mesh) continue;
+    const o0 = (f0 * n + i) * 2, o1 = (f1 * n + i) * 2;
+    mesh.position.x = m(d[o0] + (d[o1] - d[o0]) * k);
+    mesh.position.z = m(d[o0 + 1] + (d[o1 + 1] - d[o0 + 1]) * k);
+    const at = res.pottedAt[id];
+    mesh.visible = at === undefined || play.t < at;
+  }
+
+  if (play.t >= res.durationMs) settleTable(ballMeshes);
+}
+
+/* ════════════════ 08 · 启动 ════════════════ */
 
 function renderTestReport() {
   const host = document.getElementById('tests');
@@ -855,7 +1436,38 @@ function boot() {
   const camera = new THREE.PerspectiveCamera(38, window.innerWidth / window.innerHeight, 0.08, 60);
   const { scene, ballMeshes } = buildScene(renderer);
   placeCamera(camera);
-  bindOrbit(camera);
+
+  /* 点击台面 → 把母球朝点击点推出去。力度由点击距离决定（近软远硬），
+     这只是第 2 票的临时输入，第 3 票会换成后拉蓄力。 */
+  const raycaster = new THREE.Raycaster();
+  const tapPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -m(BALL_R));
+  const hitPoint = new THREE.Vector3();
+
+  function shootAt(e) {
+    if (play.active) return;
+    const cue = tableBalls.find(b => b.id === 'cue');
+    if (!cue || cue.onTable === false) return;
+
+    const rect = canvas.getBoundingClientRect();
+    const ndc = new THREE.Vector2(
+      ((e.clientX - rect.left) / rect.width) * 2 - 1,
+      -((e.clientY - rect.top) / rect.height) * 2 + 1,
+    );
+    raycaster.setFromCamera(ndc, camera);
+    if (!raycaster.ray.intersectPlane(tapPlane, hitPoint)) return;
+
+    const dx = hitPoint.x / U - cue.x;
+    const dz = hitPoint.z / U - cue.z;
+    const dist = Math.hypot(dx, dz);
+    if (dist < 40) return;                       // 点在母球上，方向不可靠
+    startShot(Math.atan2(dz, dx), CLAMP(dist / 2600, 0.07, 1));
+  }
+
+  bindOrbit(camera, shootAt);
+
+  window.addEventListener('keydown', e => {
+    if ((e.key === 'r' || e.key === 'R') && !play.active) resetTable(ballMeshes);
+  });
 
   window.addEventListener('resize', () => {
     camera.aspect = window.innerWidth / window.innerHeight;
@@ -864,8 +1476,15 @@ function boot() {
   });
 
   let firstFrame = true;
+  let prevT = performance.now();
   renderer.setAnimationLoop(() => {
+    const now = performance.now();
+    const dtMs = Math.min(80, now - prevT);    // 切后台回来时别把整杆一瞬间喷完
+    prevT = now;
+
+    updatePlayback(dtMs, ballMeshes);
     renderer.render(scene, camera);
+
     if (firstFrame) {
       firstFrame = false;
       bootEl.classList.add('gone');
@@ -874,7 +1493,9 @@ function boot() {
 
   window.snooker = {
     T, SPOTS, POCKETS, LAYOUT, initialLayout, redRack, railInnerContour,
+    PHYS, simulateShot,
     scene, camera, orbit, renderer, ballMeshes,
+    tableBalls, play, startShot, resetTable,
     test: runSuite,
   };
 }
