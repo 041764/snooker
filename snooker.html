@@ -50,6 +50,35 @@
   #score b { font-size: 20px; color: #e6eef6; font-weight: 600; font-variant-numeric: tabular-nums; }
   #score .best b { color: #7bd8ff; }
   #score .mode { color: #4d5d6a; }
+  #score .best b { color: #7bd8ff; }
+  #score .up { color: #cfe6f5; }
+  #score .up b { color: #7bd8ff; }
+
+  /* 通用二选一弹层（Miss 重打、认输确认） */
+  #prompt {
+    position: fixed; inset: 0; display: none; place-content: center; z-index: 9;
+    background: rgba(4,6,10,.72); backdrop-filter: blur(3px);
+  }
+  #prompt.show { display: grid; }
+  #prompt .panel {
+    min-width: 340px; max-width: 460px; padding: 22px 26px; border-radius: 12px;
+    background: #0d1319; border: 1px solid #26313c; box-shadow: 0 24px 60px rgba(0,0,0,.6);
+  }
+  #prompt h2 { margin: 0 0 6px; font-size: 15px; letter-spacing: .04em; color: #e6eef6; font-weight: 600; }
+  #prompt p { margin: 0 0 18px; font-size: 12.5px; line-height: 1.7; color: #7d8f9c; }
+  #prompt .btns { display: flex; gap: 10px; }
+  #prompt button {
+    flex: 1; padding: 9px 0; border-radius: 7px; font-size: 13px; cursor: pointer;
+    color: #cfd9e2; background: #18212a; border: 1px solid #2b3743; font-family: inherit;
+  }
+  #prompt button:hover { background: #202b36; color: #eaf2f9; }
+  #prompt button#pr-b { background: #1d3346; border-color: #2f5f80; color: #bfe4ff; }
+
+  #scorecard .fouls { margin-top: 14px; border-top: 1px solid #161e26; padding-top: 10px; }
+  #scorecard .foul {
+    font-size: 11.5px; line-height: 1.7; color: #7d6a5c;
+    font-variant-numeric: tabular-nums;
+  }
 
   /* 状态提示：手中球 / 自由球 / 贴球 */
   #notice {
@@ -180,10 +209,8 @@
 <div id="hint">鼠标瞄准（Shift 细调） · 左键后拉蓄力，松手出杆 · ⌘/Ctrl+滚轮或上下滑 抬杆 · Alt+滚轮 眼高 · 滚轮 距离 · 右键拖拽环绕 · F 换环绕中心 · 1–5 机位 · C 回杆后 · 空格俯视 · 方向键调塞盘 · L 辅助线 · <b>Backspace 撤销</b> · R 重开 · 点画面锁定鼠标，<b>Esc</b> 解锁 · <a href="?test">?test</a></div>
 <div id="boot"><span>正在搭台</span><span class="err" id="boot-err"></span></div>
 <div id="score">
-  <span class="mode">练习</span>
-  <span>单杆 <b id="breakval">0</b></span>
-  <span class="best">最佳 <b id="bestval">0</b></span>
-  <span id="redsval">红球 15</span>
+  <span class="mode" id="modelabel">练习</span>
+  <span id="scorebody"></span>
 </div>
 <div id="notice"></div>
 <div id="gauge">
@@ -195,6 +222,16 @@
 </div>
 <div id="crosshair"></div>
 <div id="toast"></div>
+<div id="prompt">
+  <div class="panel">
+    <h2 id="pr-title"></h2>
+    <p id="pr-sub"></p>
+    <div class="btns">
+      <button id="pr-a" type="button"></button>
+      <button id="pr-b" type="button"></button>
+    </div>
+  </div>
+</div>
 <div id="scorecard">
   <div class="panel">
     <h2 id="sc-title">本局结束</h2>
@@ -1763,10 +1800,10 @@ testCase('让位③：所有点位都被占 → 沿本点朝顶库方向找最�
 });
 
 testCase('打进的彩球会被摆回台面（练习闭环的前提）', () => {
-  const savedFrame = cloneFrame(practice.frame);
+  const savedFrame = cloneFrame(game.frame);
   withTable(null, () => {
     for (const b of tableBalls) b.onTable = false;
-    practice.frame.pendingRespot = ['black'];
+    game.frame.pendingRespot = ['black'];
     const black = tableBalls.find(b => b.id === 'black');
     black.onTable = false;
 
@@ -1774,9 +1811,9 @@ testCase('打进的彩球会被摆回台面（练习闭环的前提）', () => {
 
     eq(black.onTable, true, '黑球应回到台面');
     near(black.x, SPOTS.black.x, 1e-9, '应回到黑球点');
-    eq(practice.frame.pendingRespot.length, 0, '待重摆清单应清空');
+    eq(game.frame.pendingRespot.length, 0, '待重摆清单应清空');
   });
-  practice.frame = savedFrame;
+  game.frame = savedFrame;
 });
 
 /* ── 票 7：手中球 / 自由球 / 贴球 ── */
@@ -1857,6 +1894,84 @@ testCase('贴球：推动了相贴的目标球算犯规，往反方向打不算'
   const good = applyShotResult(f, shotOf({ first: 'red-1' }), layout);
   eq(good.frame.players[1].score, 0, '往反方向打别的红球不该犯规');
   ok(!good.events.some(e => e.type === 'foul'), '不该有犯规事件');
+});
+
+/* ── 票 8：Miss 与热座对局 ── */
+
+testCase('Miss 判定：空杆 + 本来有通路才算，被遮挡不算', () => {
+  const f = newFrame();
+  const open = [
+    { id: 'cue', x: -800, z: 0, onTable: true },
+    { id: 'red-0', x: 0, z: 0, onTable: true },
+  ];
+  eq(isMissShot(f, shotOf({ first: null }), open), true, '本来打得到却没碰到 → Miss');
+  eq(isMissShot(f, shotOf({ first: 'red-0' }), open), false, '碰到了球就不算 Miss');
+  eq(isMissShot(f, shotOf({ first: null }), null), false, '没有球位数据时不判 Miss');
+
+  const blocked = [
+    { id: 'cue', x: -800, z: 0, onTable: true },
+    { id: 'pink', x: -400, z: 0, onTable: true },
+    { id: 'red-0', x: 0, z: 0, onTable: true },
+  ];
+  eq(isMissShot(f, shotOf({ first: null }), blocked), false, '被完全遮挡时是做成了斯诺克，不是 Miss');
+});
+
+testCase('热座：同一人连续三次 Miss → 判负', () => {
+  const savedMode = game.mode;
+  game.mode = 'match';
+  game.frame = newFrame();
+  game.missCount = [0, 0];
+  game.fouls = [];
+
+  const layout = [
+    { id: 'cue', x: -800, z: 0, onTable: true },
+    { id: 'red-0', x: 0, z: 0, onTable: true },
+  ];
+  const noContact = {
+    shot: {}, firstContact: null, cushionContacts: [], potted: [], offTable: [],
+    finalPositions: { cue: { x: -800, z: 200 }, 'red-0': { x: 0, z: 0 } }, durationMs: 0,
+  };
+
+  for (let i = 0; i < 2; i++) {
+    game.snapshot = { balls: layout.map(b => ({ ...b })), frame: cloneFrame(game.frame) };
+    onShotSettled(noContact);
+    hidePrompt();
+    eq(game.missCount[0], i + 1, `第 ${i + 1} 次 Miss 应被计数`);
+    replayAfterMiss(0);                      // 对手选择“让他重打”
+    eq(game.frame.turn, 0, '重打时应该还是原来那个人');
+    ok(!game.frame.over, `第 ${i + 1} 次 Miss 不该结束本局`);
+  }
+
+  game.snapshot = { balls: layout.map(b => ({ ...b })), frame: cloneFrame(game.frame) };
+  onShotSettled(noContact);
+  hidePrompt();
+  ok(game.frame.over, '三次连续 Miss 应该结束本局');
+  eq(game.frame.winner, 1, '对手应该赢下本局');
+
+  hideScorecard();
+  game.mode = savedMode;
+  game.frame = newFrame();
+  game.missCount = [0, 0];
+  game.fouls = [];
+});
+
+testCase('认输：对手赢下本局；热座模式禁止撤销', () => {
+  const savedMode = game.mode;
+  game.mode = 'match';
+  game.frame = newFrame();
+  game.frame.players[0].score = 30;
+
+  game.snapshot = { balls: [], frame: cloneFrame(game.frame) };
+  eq(undoPractice(), false, '热座模式不该允许撤销');
+
+  const f = concede();
+  ok(f && f.over, '认输后本局应结束');
+  eq(f.winner, 1, '对手胜');
+  eq(f.players[0].score, 30, '认输不该扣分');
+
+  hideScorecard();
+  game.mode = savedMode;
+  game.frame = newFrame();
 });
 
 /* ── 物理内核：只断言行为，不断言摩擦系数的具体数值 ── */
@@ -3292,13 +3407,18 @@ function updatePlayback(dtMs, ballMeshes) {
 /* 场景对象登记处：会话层需要拿它来复位球位 */
 const scene3d = { ballMeshes: null, cueGroup: null, aimLines: null };
 
-const practice = {
-  active: true,                                  // 目前只有练习模式（热座在票 8）
+const game = {
+  mode: 'practice',                              // 'practice' | 'match'
   frame: newFrame(),
   best: store.get('bestBreak', 0),
   snapshot: null,                                // 上一杆前的球位与 frame
   shots: 0,
+  missCount: [0, 0],                             // 连续 Miss 次数（三连判负）
+  fouls: [],                                     // 犯规记录（记分卡用）
+  pendingMiss: null,                             // 待对手裁定的 Miss
 };
+
+const isPractice = () => game.mode === 'practice';
 
 /** 这颗位置能不能放（不与其他球重叠） */
 function spotFree(x, z, ignoreId) {
@@ -3339,7 +3459,7 @@ function respotPosition(kind, ignoreId) {
 
 /** 把裁判标为“待重摆”的彩球真的摆回台面 */
 function respotPendingColours() {
-  const pending = practice.frame.pendingRespot;
+  const pending = game.frame.pendingRespot;
   if (!pending.length) return;
   for (const kind of pending) {
     const ball = tableBalls.find(b => b.id === kind);
@@ -3349,22 +3469,21 @@ function respotPendingColours() {
     ball.z = p.z;
     ball.onTable = true;
   }
-  practice.frame.pendingRespot = [];
+  game.frame.pendingRespot = [];
 }
 
-/** 一杆开始前存快照（撤销用） */
+/** 一杆开始前存快照（练习的撤销、热座的 Miss 重打都要用） */
 function snapshotPractice() {
-  if (!practice.active) return;
-  practice.snapshot = {
+  game.snapshot = {
     balls: tableBalls.map(b => ({ id: b.id, x: b.x, z: b.z, onTable: b.onTable !== false })),
-    frame: cloneFrame(practice.frame),
+    frame: cloneFrame(game.frame),
   };
 }
 
 /** Backspace：回到上一杆前。只在练习模式生效。 */
 function undoPractice() {
-  if (!practice.active || play.active || !practice.snapshot) return false;
-  const snap = practice.snapshot;
+  if (!isPractice() || play.active || !game.snapshot) return false;
+  const snap = game.snapshot;
   for (const b of tableBalls) {
     const saved = snap.balls.find(o => o.id === b.id);
     if (!saved) continue;
@@ -3372,8 +3491,8 @@ function undoPractice() {
     b.z = saved.z;
     b.onTable = saved.onTable;
   }
-  practice.frame = cloneFrame(snap.frame);
-  practice.snapshot = null;
+  game.frame = cloneFrame(snap.frame);
+  game.snapshot = null;
   placeMeshes(scene3d.ballMeshes);
   refreshScore();
   return true;
@@ -3381,39 +3500,186 @@ function undoPractice() {
 
 /** 重开：摆回 22 颗球，重置分数（快照保留，还能撤销到上一杆前） */
 function restartPractice() {
-  resetTable(scene3d.ballMeshes);
-  practice.frame = newFrame();
-  refreshScore();
+  restartGame();
 }
 
-/** 回放结束后的结算：接上裁判 */
-function onShotSettled(res) {
-  if (!practice.active || !res) return;
+function restartGame() {
+  resetTable(scene3d.ballMeshes);
+  game.frame = newFrame();
+  game.snapshot = null;
+  placingCue = false;
+  refreshScore();
+  refreshNotice();
+}
 
-  const breakBefore = practice.frame.players[0].break;
-  const { frame, events } = applyShotResult(practice.frame, res, practice.snapshot ? practice.snapshot.balls : null);
-  practice.frame = frame;
-  practice.shots++;
+/** 切换模式（练习 ⇄ 热座），会重开一局 */
+function setMode(mode) {
+  game.mode = mode;
+  game.missCount = [0, 0];
+  game.fouls = [];
+  hideScorecard();
+  restartGame();
+  toast(mode === 'match' ? '热座对局：两人轮流' : '练习模式：追自己的单杆');
+  return mode;
+}
+
+/** 认输：当前球员认输，对手赢下本局 */
+function concede() {
+  if (game.frame.over) return null;
+  const f = cloneFrame(game.frame);
+  f.over = true;
+  f.phase = 'over';
+  f.winner = 1 - f.turn;
+  game.frame = f;
+  showScorecard(f, `${f.players[f.turn].name} 认输`);
+  refreshScore();
+  return f;
+}
+
+/** 通用二选一弹层 */
+function askChoice(title, sub, aText, bText, onA, onB) {
+  const el = document.getElementById('prompt');
+  if (!el) return;
+  document.getElementById('pr-title').textContent = title;
+  document.getElementById('pr-sub').textContent = sub;
+  const a = document.getElementById('pr-a');
+  const b = document.getElementById('pr-b');
+  a.textContent = aText;
+  b.textContent = bText;
+  a.onclick = () => { el.classList.remove('show'); if (onA) onA(); };
+  b.onclick = () => { el.classList.remove('show'); if (onB) onB(); };
+  el.classList.add('show');
+}
+
+const promptShown = () => {
+  const el = document.getElementById('prompt');
+  return !!el && el.classList.contains('show');
+};
+
+function hidePrompt() {
+  const el = document.getElementById('prompt');
+  if (el) el.classList.remove('show');
+}
+
+/** Miss：把台面与目标恢复到出杆前，罚分保留，让犯规的人重打 */
+function replayAfterMiss(offender) {
+  const snap = game.snapshot;
+  if (!snap) return false;
+  const scores = game.frame.players.map(p => p.score);       // 罚分要留着
+  for (const b of tableBalls) {
+    const saved = snap.balls.find(o => o.id === b.id);
+    if (!saved) continue;
+    b.x = saved.x;
+    b.z = saved.z;
+    b.onTable = saved.onTable;
+  }
+  const f = cloneFrame(snap.frame);
+  f.turn = offender;
+  f.handInHand = false;
+  f.freeBall = false;
+  f.players.forEach((p, i) => { p.score = scores[i]; p.break = 0; });
+  game.frame = f;
+  placeMeshes(scene3d.ballMeshes);
+  refreshScore();
+  refreshNotice();
+  return true;
+}
+
+/** Miss 的唯一判据：空杆 **且** 出杆前本来就有无遮挡的直线通路。
+    如果本来就被完全遮挡，那是“做成了斯诺克”，不算 Miss。纯函数。 */
+function isMissShot(frameBefore, res, layout) {
+  if (!res || res.firstContact) return false;
+  const cue = layout && layout.find(b => b.id === 'cue');
+  if (!cue) return false;
+  return hasDirectPath(cue, layout, id => isOn(frameBefore, id));
+}
+
+/** 回放结束后的结算：接上裁判，按模式分流 */
+function onShotSettled(res) {
+  if (!res) return;
+
+  const frameBefore = game.frame;
+  const offender = frameBefore.turn;
+  const layout = game.snapshot ? game.snapshot.balls : null;
+  const breakBefore = frameBefore.players[offender].break;
+
+  const { frame, events } = applyShotResult(frameBefore, res, layout);
+  game.frame = frame;
+  game.shots++;
+
+  const foul = events.find(e => e.type === 'foul');
+  if (foul) game.fouls.push({ by: foul.by, points: foul.points, reason: foul.reason });
 
   respotPendingColours();
   placeMeshes(scene3d.ballMeshes);
 
-  // 换手或局终 = 这一杆结束了
-  if (frame.turn !== 0 || frame.over) {
-    if (breakBefore > practice.best) {
-      practice.best = breakBefore;
-      store.set('bestBreak', practice.best);
+  /* ── Miss 判定：空杆 + 出杆前本来有直线通路 ── */
+  const missable = isMissShot(frameBefore, res, layout);
+
+  if (missable) {
+    game.missCount[offender] = (game.missCount[offender] || 0) + 1;
+    if (game.missCount[offender] >= 3) {
+      const f = cloneFrame(frame);
+      f.over = true;
+      f.phase = 'over';
+      f.winner = 1 - offender;
+      game.frame = f;
+      showScorecard(f, `${f.players[offender].name} 连续三次 Miss，判负`);
+      refreshScore();
+      return;
     }
-    if (frame.over) {
-      const w = frame.winner == null ? 0 : frame.winner;
-      showScorecard(frame, `清彩完成 · 本局单杆 ${frame.players[w].break}`);
-    } else {
-      const foul = events.find(e => e.type === 'foul');
-      if (foul) toast(`犯规：${foul.reason} · 罚 ${foul.points}`);
-      else if (breakBefore > 0) toast(`单杆 ${breakBefore} 分 · 重开`);
-      else toast('这一杆没进 · 重开');
+    if (game.mode === 'match') {
+      const n = game.missCount[offender];
+      askChoice(
+        `${frame.players[offender].name} 空杆（Miss）`,
+        `连续第 ${n} 次。你可以让他从原位重打，也可以就在这儿接手。`,
+        '就在这儿打', '让他重打',
+        null,
+        () => replayAfterMiss(offender),
+      );
+      toast(`Miss · 罚 ${foul ? foul.points : 4}`);
+      refreshScore();
+      refreshNotice();
+      return;
     }
-    restartPractice();
+  } else if (res.firstContact) {
+    game.missCount[offender] = 0;                // 碰到了球，连击计数归零
+  }
+
+  if (frame.over) {
+    const w = frame.winner == null ? 0 : frame.winner;
+    showScorecard(frame, `清彩完成 · 本局单杆 ${frame.players[w].break}`);
+    refreshScore();
+    return;
+  }
+
+  if (game.mode === 'match') {
+    // 手中球：下一杆的人自己到 D 区里放
+    if (frame.handInHand) {
+      beginPlaceCueBall();
+      toast('手中球：点击 D 区放下母球');
+    } else if (foul) {
+      toast(`犯规：${foul.reason} · ${frame.players[foul.player].name} 得 ${foul.points} 分`);
+    } else if (frame.freeBall) {
+      toast(`自由球：${frame.players[frame.turn].name} 可以打任意球`);
+    } else if (frame.turn !== offender) {
+      toast(`轮到 ${frame.players[frame.turn].name}`);
+    }
+    refreshScore();
+    refreshNotice();
+    return;
+  }
+
+  /* ── 练习模式：失误或犯规就结杆重开 ── */
+  if (frame.turn !== 0) {
+    if (breakBefore > game.best) {
+      game.best = breakBefore;
+      store.set('bestBreak', game.best);
+    }
+    if (foul) toast(`犯规：${foul.reason} · 罚 ${foul.points}`);
+    else if (breakBefore > 0) toast(`单杆 ${breakBefore} 分 · 重开`);
+    else toast('这一杆没进 · 重开');
+    restartGame();
   }
   refreshScore();
 }
@@ -3430,7 +3696,11 @@ function showScorecard(frame, sub) {
     + `<span class="name">${p.name}</span>`
     + `<span class="score">${p.score}</span>`
     + '</div>'
-  )).join('');
+  )).join('') + (game.fouls.length
+    ? `<div class="fouls">${game.fouls.slice(-8).map(x => (
+      `<div class="foul">${frame.players[x.by].name} · 罚 ${x.points} · ${x.reason}</div>`
+    )).join('')}</div>`
+    : '');
   card.classList.add('show');
 }
 
@@ -3475,7 +3745,7 @@ let placingCue = false;
 function beginPlaceCueBall() {
   if (play.active) return false;
   placingCue = true;
-  practice.frame.handInHand = true;
+  game.frame.handInHand = true;
   refreshNotice();
   return true;
 }
@@ -3491,28 +3761,38 @@ function refreshNotice() {
   if (!el) return;
   let msg = '';
   if (placingCue) msg = '手中球：点击 D 区放下母球（右键取消）';
-  else if (practice.frame.freeBall) msg = '自由球：这一杆任何球都算目标球';
-  else if (practice.frame.handInHand) msg = '手中球：下一杆从 D 区开球';
+  else if (game.frame.freeBall) msg = '自由球：这一杆任何球都算目标球';
+  else if (game.frame.handInHand) msg = '手中球：下一杆从 D 区开球';
   else {
-    const t = touchingBallOn(tableBalls, practice.frame);
+    const t = touchingBallOn(tableBalls, game.frame);
     if (t) msg = `贴球：母球贴着${labelOf(t)}，必须往反方向打`;
   }
   el.textContent = msg;
   el.classList.toggle('show', !!msg);
 }
 
-/** 计分条：单杆 / 最佳 / 剩余红球 */
+/** 计分条：练习看单杆/最佳/红球；热座看双方分数与轮到谁 */
 function refreshScore() {
-  const bv = document.getElementById('breakval');
-  const bestv = document.getElementById('bestval');
-  const rv = document.getElementById('redsval');
-  if (bv) bv.textContent = String(practice.frame.players[0].break);
-  if (bestv) bestv.textContent = String(practice.best);
-  if (rv) {
-    rv.textContent = practice.frame.phase === 'colours'
-      ? `清彩 · ${onLabel(practice.frame)}`
-      : `红球 ${practice.frame.redsLeft}`;
+  const modeEl = document.getElementById('modelabel');
+  const body = document.getElementById('scorebody');
+  if (modeEl) modeEl.textContent = game.mode === 'match' ? '热座' : '练习';
+  if (!body) return;
+
+  const f = game.frame;
+  const tail = f.phase === 'colours' ? `清彩 · ${onLabel(f)}` : `红球 ${f.redsLeft}`;
+
+  if (game.mode === 'match') {
+    body.innerHTML = f.players.map((p, i) => {
+      const up = i === f.turn && !f.over;
+      return `<span class="${up ? 'up' : ''}">${p.name} <b>${p.score}</b>${up ? '  ▲' : ''}</span>`;
+    }).join('') + `<span>${tail}</span>`;
+    return;
   }
+
+  body.innerHTML =
+    `<span>单杆 <b>${f.players[0].break}</b></span>`
+    + `<span class="best">最佳 <b>${game.best}</b></span>`
+    + `<span>${tail}</span>`;
 }
 
 /* ════════════════ 10 · 启动 ════════════════ */
@@ -3611,12 +3891,13 @@ function boot() {
   refreshHud();
 
   window.addEventListener('keydown', e => {
-    // 记分卡开着时，任意键就是“继续”
+    // 记分卡 / 弹层开着时，任意键就是“继续”或忽略
     if (scorecardShown()) {
       e.preventDefault();
       hideScorecard();
       return;
     }
+    if (promptShown()) return;                     // 弹层等鼠标点
     if (e.key === ' ' || e.code === 'Space') {
       e.preventDefault();                  // 空格默认会滚页面
       if (!play.active) toggleView(camera, cueBallOf);
@@ -3651,6 +3932,21 @@ function boot() {
       return;
     }
     if (e.key === 'Escape' && placingCue) { cancelPlaceCueBall(); return; }
+    // M 切模式（练习 ⇄ 热座）
+    if (e.key === 'm' || e.key === 'M') {
+      setMode(game.mode === 'match' ? 'practice' : 'match');
+      return;
+    }
+    // G 认输
+    if (e.key === 'g' || e.key === 'G') {
+      if (game.frame.over) return;
+      askChoice(
+        '确认认输？',
+        `当前轮到 ${game.frame.players[game.frame.turn].name}，认输后对手赢下本局。`,
+        '继续打', '认输', null, () => concede(),
+      );
+      return;
+    }
     // H 手中球（练习时在 D 区重新摆母球）
     if (e.key === 'h' || e.key === 'H') {
       if (beginPlaceCueBall()) toast('点击 D 区放下母球');
@@ -3662,7 +3958,7 @@ function boot() {
       return;
     }
     if (e.key === 'r' || e.key === 'R') {
-      if (!play.active) { restartPractice(); toast('重开'); }
+      if (!play.active) { restartGame(); toast('重开一局'); }
       return;
     }
     held.add(e.code);
@@ -3704,8 +4000,10 @@ function boot() {
     T, SPOTS, POCKETS, LAYOUT, initialLayout, redRack, railInnerContour,
     PHYS, simulateShot,
     newFrame, applyShotResult, ballKind, isOn, onLabel, BALL_VALUE, COLOUR_ORDER, MIN_FOUL,
-    practice, respotPosition, respotPendingColours, undoPractice, restartPractice, onShotSettled, refreshScore, scene3d,
+    respotPosition, respotPendingColours, undoPractice, onShotSettled, refreshScore, scene3d,
     showScorecard, hideScorecard, scorecardShown, SPOT_PRIORITY,
+    setMode, concede, askChoice, promptShown, replayAfterMiss, isPractice, game, restartGame,
+    isMissShot, hidePrompt,
     snapshotPractice, spotFree, withTable,
     inD, clampToD, touchingBallOn, isSnookered, hasDirectPath, placeCueBallAt, beginPlaceCueBall,
     cancelPlaceCueBall, refreshNotice,
