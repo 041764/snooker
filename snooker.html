@@ -40,6 +40,13 @@
   }
   #hudtext { font-size: 12px; line-height: 1.75; letter-spacing: .03em; color: #6f808d; }
   #hudtext b { color: #ccd8e2; font-weight: 600; }
+  #toast {
+    position: fixed; left: 50%; bottom: 96px; transform: translateX(-50%);
+    padding: 6px 14px; border-radius: 6px; font-size: 12.5px; letter-spacing: .05em;
+    color: #dbe5ee; background: rgba(16,22,30,.86); border: 1px solid #26313c;
+    opacity: 0; pointer-events: none; transition: opacity .18s ease; z-index: 4;
+  }
+  #toast.show { opacity: 1; }
   #boot {
     position: fixed; inset: 0; display: grid; place-content: center; gap: 12px; text-align: center;
     background: #04060a; font-size: 13px; letter-spacing: .18em; color: #5d6c78;
@@ -85,8 +92,9 @@
     <div>击球点 <b id="spinreadout">中杆</b></div>
   </div>
 </div>
-<div id="hint">鼠标瞄准（Shift 细调） · 按住左键后拉蓄力，松手出杆 · 滚轮抬杆 · Ctrl/⌘+滚轮 远近 · 空格俯视 · R 复位 · <a href="?test">?test</a></div>
+<div id="hint">鼠标瞄准（Shift 细调） · 左键后拉蓄力，松手出杆 · <b>右键拖拽环绕</b> · <b>1–5 机位</b> · C 回杆后 · 空格俯视 · 滚轮抬杆 · Ctrl/⌘+滚轮 远近 · L 辅助线 · R 复位 · <a href="?test">?test</a></div>
 <div id="boot"><span>正在搭台</span><span class="err" id="boot-err"></span></div>
+<div id="toast"></div>
 <section id="tests"></section>
 
 <script type="module">
@@ -797,19 +805,86 @@ testCase('后拉 60mm 起算 0.12、340mm 满力，越界夹取且单调', () =>
   ok(powerFromPull(PULL.min - 1) === PULL.minPower, '起拉阀以下应拖底在最小力');
 });
 
-testCase('瞄准灵敏度 0.0012 rad/px，Shift 正好慢十倍，A/D 每秒扙90°', () => {
-  near(applyAimDelta(0, 100, false), 0.12, 1e-12, '向右 100px');
-  near(applyAimDelta(0, 100, true), 0.012, 1e-12, '向右 100px + Shift');
-  near(applyAimDelta(0, -100, false), -0.12, 1e-12, '向左 100px');
-  near(applyAimDelta(1.5, 200, false), 1.5 + 0.24, 1e-12, '从已有 yaw 累积');
+testCase('瞄准灵敏度与 Shift 细调，A/D 每秒扙90°', () => {
+  const k = AIM.radPerPx;
+  near(applyAimDelta(0, 100, false), 100 * k, 1e-12, '向右 100px');
+  near(applyAimDelta(0, 100, true), 100 * k * AIM.fineScale, 1e-12, '向右 100px + Shift');
+  near(applyAimDelta(0, -100, false), -100 * k, 1e-12, '向左 100px');
+  near(applyAimDelta(1.5, 200, false), 1.5 + 200 * k, 1e-12, '从已有 yaw 累积');
 
-  const normal = applyAimDelta(0, 137, false);
-  const fine = applyAimDelta(0, 137, true);
-  near(fine, normal / 10, 1e-12, 'Shift 应正好慢十倍');
-
+  near(applyAimDelta(0, 137, true), applyAimDelta(0, 137, false) / 10, 1e-12, 'Shift 应正好慢十倍');
   near(AIM.keyRadPerSec, Math.PI / 2, 1e-12, 'A/D 每秒 90°');
-  // 零位移不得改动 yaw
   eq(applyAimDelta(0.7, 0, false), 0.7, '鼠标没动时 yaw 不该变');
+
+  // 屏幕宽度内必须能拧过 90°，否则手腕会不够用（换根因见交付记录 D25）
+  ok(1280 * k >= Math.PI / 2, `拧不动 90°：1280px 只有 ${(1280 * k * 180 / Math.PI).toFixed(0)}°`);
+});
+
+testCase('辅助线打到哪：第一个撞到的球或库边', () => {
+  const dir = { x: 1, z: 0 };
+  const wallAhead = HALF_L - BALL_R + 600;          // 从 x=-600 到 +x 库边
+
+  near(
+    firstHitDistance({ x: -600, z: 0 }, dir, [{ id: 'cue', x: -600, z: 0 }, { id: 'red-0', x: 0, z: 0 }]),
+    600 - T.ballDiameter, 1e-9, '正前方一颗球：球心距减一个球径',
+  );
+  near(
+    firstHitDistance({ x: 0, z: 0 }, dir, [{ id: 'cue', x: 0, z: 0 }]),
+    HALF_L - BALL_R, 1e-9, '空台：到库边',
+  );
+  near(
+    firstHitDistance({ x: -600, z: 0 }, dir, [{ id: 'cue', x: -600, z: 0 }, { id: 'red-0', x: 0, z: 200 }]),
+    wallAhead, 1e-9, '旁边错开 200mm 的球不挡线',
+  );
+  near(
+    firstHitDistance({ x: -600, z: 0 }, dir, [{ id: 'cue', x: -600, z: 0 }, { id: 'red-0', x: 0, z: T.ballDiameter + 0.1 }]),
+    wallAhead, 1e-9, '刚好擦不到的球不挡线',
+  );
+  ok(
+    firstHitDistance({ x: -600, z: 0 }, dir, [{ id: 'cue', x: -600, z: 0 }, { id: 'red-0', x: 0, z: T.ballDiameter - 0.1 }]) < 600,
+    '擦边 0.1mm 的球应该算挡住',
+  );
+  near(
+    firstHitDistance({ x: -600, z: 0 }, dir, [{ id: 'cue', x: -600, z: 0 }, { id: 'red-0', x: 0, z: 0, onTable: false }]),
+    wallAhead, 1e-9, '已落袋的球不该挡住线',
+  );
+});
+
+testCase('五个固定机位都有效、互不相同，且能用 C 回到杆后', () => {
+  const cue = { x: 0, z: 0 };
+  const saved = { mode: view.mode, preset: view.preset, pull: view.pull, orbit: { ...orbit, target: { ...orbit.target } } };
+
+  const poses = {};
+  for (const key of ['1', '2', '3', '4', '5']) {
+    ok(applyPreset(key), `${key} 应该是有效机位`);
+    const p = currentPose(cue);
+    poses[key] = p;
+    ok(p.eye.y > 0, `${key} 的机位跑到台面以下（y=${p.eye.y}）`);
+    const span = Math.hypot(p.eye.x - p.target.x, p.eye.y - p.target.y, p.eye.z - p.target.z);
+    ok(span > 100, `${key} 的机位与注视点几乎重合（${span.toFixed(0)}mm）`);
+  }
+
+  ok(poses['2'].eye.y > 3000, `全台俯视应该在上方，实际 y=${poses['2'].eye.y.toFixed(0)}`);
+  ok(poses['3'].eye.x < -2000, `baulk 端机位应在 -x，实际 x=${poses['3'].eye.x.toFixed(0)}`);
+  ok(Math.abs(poses['4'].eye.z) > 2000, `长边侧视应在 z 外侧，实际 z=${poses['4'].eye.z.toFixed(0)}`);
+
+  const d1 = Math.hypot(poses['1'].eye.x - cue.x, poses['1'].eye.z - cue.z);
+  const d5 = Math.hypot(poses['5'].eye.x - cue.x, poses['5'].eye.z - cue.z);
+  ok(d5 < d1, `母球特写（${d5.toFixed(0)}）应比杆后跟随（${d1.toFixed(0)}）更近`);
+
+  // C / 1 回到杆后，且跟随位随瞄准方向转
+  applyPreset('1');
+  eq(view.mode, 'follow', 'C 应该回到杆后跟随');
+  applyPreset('4');
+  eq(view.mode, 'orbit', '4 应该是环绕机位');
+  applyPreset('1');
+  eq(view.mode, 'follow', '1 应该回到杆后跟随');
+
+  // 还原现场，不影响其它用例
+  view.mode = saved.mode;
+  view.preset = saved.preset;
+  view.pull = saved.pull;
+  Object.assign(orbit, saved.orbit);
 });
 
 testCase('塞盘映射到击球点：边界恰好 0.72R，超拉不溢出、短拉不缩水', () => {
@@ -1526,11 +1601,66 @@ const aim = {
   power: 0,               // 当前后拉力度（0..1）
 };
 
-/** 视角状态 */
-const view = { mode: 'aim', pull: CAM.eyeBack };   // mode: 'aim' | 'overhead'
+/** 视角状态：两种模式 + 5 个固定机位预设。
+    'follow' 杆后自动跟随（默认）· 'orbit' 自由环绕（含所有预设）
+    右键拖拽随时可以从 follow 脱开成 orbit，且环绕中心锁在母球上。 */
+const view = {
+  mode: 'follow',
+  preset: '1',
+  pull: CAM.eyeBack,                             // follow 模式的距离（mm）
+};
 
-/** 俯视机位的环绕参数（毫米制，与物理同源；只有俯视模式下右键拖拽才改它） */
-const orbit = { yaw: 0.95, pitch: 0.74, dist: 5400, target: { x: 0, y: 60, z: 0 } };
+/** orbit 模式的球面参数（毫米制，与物理同源） */
+const orbit = {
+  yaw: -Math.PI / 2,
+  pitch: 1.40,
+  dist: 4400,
+  target: { x: 0, y: 0, z: 0 },
+  focusCue: false,                               // true = 环绕中心每帧锁到母球
+};
+
+/** 固定机位。1/5 是 follow，2/3/4 是 orbit。 */
+const PRESETS = Object.freeze({
+  '1': { label: '杆后跟随', mode: 'follow', pull: CAM.eyeBack },
+  '2': { label: '全台俯视', mode: 'orbit', yaw: -Math.PI / 2, pitch: 1.40, dist: 4400, target: { x: 0, y: 0, z: 0 }, focusCue: false },
+  '3': { label: 'baulk 端', mode: 'orbit', yaw: Math.PI, pitch: 0.13, dist: 3900, target: { x: 0, y: 40, z: 0 }, focusCue: false },
+  '4': { label: '长边侧视', mode: 'orbit', yaw: Math.PI / 2, pitch: 0.30, dist: 4200, target: { x: 0, y: 40, z: 0 }, focusCue: false },
+  '5': { label: '母球特写', mode: 'follow', pull: 250 },
+});
+
+function applyPreset(key) {
+  const p = PRESETS[key];
+  if (!p) return false;
+  view.preset = key;
+  view.mode = p.mode;
+  if (p.mode === 'follow') {
+    view.pull = p.pull;
+  } else {
+    orbit.yaw = p.yaw;
+    orbit.pitch = p.pitch;
+    orbit.dist = p.dist;
+    orbit.target = { ...p.target };
+    orbit.focusCue = !!p.focusCue;
+  }
+  return true;
+}
+
+/** 从“杆后跟随”无缝脱开成自由环绕：用当前机位反解球面参数，画面不跳。 */
+function detachToOrbit(cue) {
+  if (view.mode === 'orbit' || !cue) return;
+  const pose = aimPose(aim.yaw, cue, view.pull);
+  const dx = pose.eye.x - cue.x;
+  const dy = pose.eye.y - BALL_R;
+  const dz = pose.eye.z - cue.z;
+  const dist = Math.hypot(dx, dy, dz) || 1;
+  orbit.yaw = Math.atan2(dz, dx);
+  orbit.pitch = Math.asin(CLAMP(dy / dist, -1, 1));
+  orbit.dist = dist;
+  orbit.target = { x: cue.x, y: BALL_R, z: cue.z };
+  orbit.focusCue = true;
+  view.mode = 'orbit';
+  view.preset = null;
+}
 
 /** 沿瞄准方向的右手向量（f × up）。yaw=0 时为 +z。 */
 const rightOf = yaw => ({ x: -Math.sin(yaw), z: Math.cos(yaw) });
@@ -1553,7 +1683,7 @@ function powerFromPull(mm) {
 
 /* ── 瞄准灵敏度 ── */
 const AIM = Object.freeze({
-  radPerPx: 0.0012,              // ≈0.069°/px
+  radPerPx: 0.0026,               // ≈0.149°/px；0.0012 时转 90° 要抹 1300px，手腕不够用
   fineScale: 0.1,                // Shift 慢十倍
   keyRadPerSec: Math.PI / 2,     // A / D 粗调：90°/s
 });
@@ -1664,7 +1794,9 @@ function poseCue(group, cueBall, yaw, pullMm, elevationDeg, spin) {
 /** 每帧刷新球杆：出杆中、俯视模式、或母球不在了就隐藏 */
 function updateCue(cueGroup, cueBall) {
   if (!cueGroup) return;
-  const show = view.mode === 'aim' && !play.active
+  // 真正的顶部俯视才藏杆（一把杆横在整张台上很碍事），侧视/自由环绕都留着
+  const overheadish = view.mode === 'orbit' && orbit.pitch > 1.1;
+  const show = !overheadish && !play.active
     && !!cueBall && cueBall.onTable !== false;
   cueGroup.visible = show;
   if (show) {
@@ -1676,10 +1808,56 @@ function updateCue(cueGroup, cueBall) {
   }
 }
 
-/* ── squirt 双线：杆指方向 与 母球实际出球方向，各 150mm ──
-   短线表达的是「杆与球的局部关系」，不是贯穿全台的瞄准辅助线（见 spec D8）。 */
+/* ── 辅助线：从母球沿出球方向一直画到第一个碰到的球或库边 ──
+   默认开，`L` 键开关，并且记住选择（见 spec D11 与交付记录 D25）。 */
 
-const AIM_LINE_LEN = 150;      // mm
+const store = {
+  get(key, fallback) {
+    try {
+      const raw = localStorage.getItem('snooker.' + key);
+      return raw === null ? fallback : JSON.parse(raw);
+    } catch { return fallback; }
+  },
+  set(key, value) {
+    try { localStorage.setItem('snooker.' + key, JSON.stringify(value)); } catch { /* 隐私模式，忽略 */ }
+  },
+};
+
+const aids = { line: store.get('aidLine', true) };
+
+/** 沿 dir 从 cue 出发，第一次碰到球或库边时球心走的距离（mm）。纯函数。 */
+function firstHitDistance(cue, dir, balls) {
+  let best = Infinity;
+
+  // 球：球心距到 2R 就是接触，即 t² 方程的解
+  const reach = T.ballDiameter;                 // 2R
+  for (const b of balls) {
+    if (b.id === 'cue' || b.onTable === false) continue;
+    const ox = b.x - cue.x;
+    const oz = b.z - cue.z;
+    const along = ox * dir.x + oz * dir.z;
+    if (along <= 0) continue;
+    const perp2 = ox * ox + oz * oz - along * along;
+    if (perp2 > reach * reach) continue;
+    const t = along - Math.sqrt(reach * reach - perp2);
+    if (t > 0 && t < best) best = t;
+  }
+
+  // 库边：按球心能到的边界算（袋口忽略，纯视觉参考线不必做牙口）
+  const maxX = HALF_L - BALL_R;
+  const maxZ = HALF_W - BALL_R;
+  let wall = Infinity;
+  if (Math.abs(dir.x) > 1e-9) {
+    const tx = ((dir.x > 0 ? maxX : -maxX) - cue.x) / dir.x;
+    if (tx > 0) wall = Math.min(wall, tx);
+  }
+  if (Math.abs(dir.z) > 1e-9) {
+    const tz = ((dir.z > 0 ? maxZ : -maxZ) - cue.z) / dir.z;
+    if (tz > 0) wall = Math.min(wall, tz);
+  }
+
+  return Math.max(1, Math.min(best, wall));
+}
 
 function buildAimLines() {
   const geo = new THREE.CylinderGeometry(m(1.1), m(1.1), 1, 8, 1, true);
@@ -1704,23 +1882,45 @@ function placeLine(mesh, from, to) {
   mesh.scale.set(1, len, 1);
 }
 
-function updateAimLines(aimLines, cueBall) {
+function updateAimLines(aimLines, cueBall, balls) {
   if (!aimLines) return;
-  const show = view.mode === 'aim' && !play.active
-    && !!cueBall && cueBall.onTable !== false;
+  const show = aids.line && !play.active && !!cueBall && cueBall.onTable !== false;
   aimLines.axis.visible = show;
   aimLines.shot.visible = show;
   if (!show) return;
 
-  const y = m(BALL_R + 0.6);                   // 抬高一点点，避开与台呢的 z-fighting
-  const from = { x: m(cueBall.x), y, z: m(cueBall.z) };
   const f = { x: Math.cos(aim.yaw), z: Math.sin(aim.yaw) };
   const dir = shotDirection({ yaw: aim.yaw, spin: aim.spin, elevation: aim.elevation });
+  const lenAim = firstHitDistance(cueBall, f, balls);
+  const lenShot = firstHitDistance(cueBall, dir, balls);
 
-  placeLine(aimLines.axis, from,
-    { x: from.x + m(f.x * AIM_LINE_LEN), y, z: from.z + m(f.z * AIM_LINE_LEN) });
-  placeLine(aimLines.shot, from,
-    { x: from.x + m(dir.x * AIM_LINE_LEN), y, z: from.z + m(dir.z * AIM_LINE_LEN) });
+  // 两条线起点都在母球中心，高度错开 0.3mm 避开 z-fighting
+  const ya = m(BALL_R + 0.9);
+  const ys = m(BALL_R + 0.6);
+  const ax = m(cueBall.x), az = m(cueBall.z);
+
+  placeLine(aimLines.axis, { x: ax, y: ya, z: az },
+    { x: ax + m(f.x * lenAim), y: ya, z: az + m(f.z * lenAim) });
+  placeLine(aimLines.shot, { x: ax, y: ys, z: az },
+    { x: ax + m(dir.x * lenShot), y: ys, z: az + m(dir.z * lenShot) });
+}
+
+/** 辅助线开关（`L`）。返回当前是否开着。 */
+function toggleAidLine() {
+  aids.line = !aids.line;
+  store.set('aidLine', aids.line);
+  return aids.line;
+}
+
+/** 底部一闪而过的提示（切机位、开关辅助线时给个回馈） */
+let toastTimer = 0;
+function toast(msg) {
+  const el = document.getElementById('toast');
+  if (!el) return;
+  el.textContent = msg;
+  el.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove('show'), 1400);
 }
 
 /** HUD：抬杆角度与击球点读数 */
@@ -1785,7 +1985,7 @@ function bindSpinPad() {
 
 /** A / D 粗调转身，补上无指针锁定留下的死角 */
 function updateAimKeys(dtSec) {
-  if (play.active || view.mode !== 'aim') return;
+  if (play.active) return;
   let d = 0;
   if (held.has('KeyA') || held.has('ArrowLeft')) d -= 1;
   if (held.has('KeyD') || held.has('ArrowRight')) d += 1;
@@ -1793,7 +1993,9 @@ function updateAimKeys(dtSec) {
 }
 
 function currentPose(cue) {
-  return view.mode === 'overhead' ? overheadPose(orbit) : aimPose(aim.yaw, cue, view.pull);
+  if (view.mode === 'follow') return aimPose(aim.yaw, cue, view.pull);
+  const target = orbit.focusCue && cue ? { x: cue.x, y: BALL_R, z: cue.z } : orbit.target;
+  return overheadPose({ yaw: orbit.yaw, pitch: orbit.pitch, dist: orbit.dist, target });
 }
 
 function placeCamera(camera, cue) {
@@ -1802,11 +2004,12 @@ function placeCamera(camera, cue) {
   camera.lookAt(m(pose.target.x), m(pose.target.y), m(pose.target.z));
 }
 
-/* 输入绑定。职责划分：
+/* 输入绑定。职责划分（见 spec D11 / D25）：
    - 鼠标水平移动：瞄准（Shift 细调）；A / D 粗调
-   - 按住左键并向下拖：后拉到力度，松手出杆；不足 60mm 视为取消
-   - 右键拖拽：只有俯视模式下才环绕
-   - 空格：趴姿 ⇄ 全台俯视；Ctrl/⌘ + 滚轮：镜头远近；光滚轮留给 T3 的抬杆
+   - 左键按住向下拖：后拉到力度，松手出杆；不足 60mm 视为取消
+   - 右键拖拽：环绕，**任何模式下都生效**，拖到哪停哪
+   - 1–5：固定机位；C：回杆后；空格：当前机位 ⇄ 全台俯视
+   - 滚轮：抬杆；Ctrl/⌘+滚轮：镜头远近；L：辅助线开关
    出杆播放中除 R 外全部锁定。 */
 function bindView(camera, cueBallOf) {
   const drag = { btn: -1, x: 0, y: 0 };
@@ -1819,7 +2022,7 @@ function bindView(camera, cueBallOf) {
     drag.x = e.clientX;
     drag.y = e.clientY;
     canvas.setPointerCapture(e.pointerId);
-    if (e.button === 0 && view.mode === 'aim') {
+    if (e.button === 0) {
       charge.active = true;
       charge.pull = 0;
       charge.y0 = e.clientY;
@@ -1831,7 +2034,7 @@ function bindView(camera, cueBallOf) {
     if (play.active) return;
 
     // 未按键：鼠标水平位移就是瞄准（SPEC：不需要按住键才能瞄准）
-    if (drag.btn < 0 && view.mode === 'aim') {
+    if (drag.btn < 0) {
       aim.yaw = applyAimDelta(aim.yaw, e.movementX || 0, e.shiftKey);
       return;
     }
@@ -1843,12 +2046,15 @@ function bindView(camera, cueBallOf) {
       return;
     }
 
-    if (drag.btn === 2 && view.mode === 'overhead') {
-      orbit.yaw -= (e.clientX - drag.x) * 0.0062;
-      orbit.pitch = CLAMP(orbit.pitch + (e.clientY - drag.y) * 0.005, 0.10, 1.45);
+    // 右键：环绕。从“杆后跟随”拉起来时反解球面参数，画面不跳，环绕中心锁在母球上。
+    if (drag.btn === 2) {
+      const cue = cueBallOf();
+      detachToOrbit(cue);
+      orbit.yaw -= (e.clientX - drag.x) * 0.0052;
+      orbit.pitch = CLAMP(orbit.pitch + (e.clientY - drag.y) * 0.0045, 0.05, 1.45);
       drag.x = e.clientX;
       drag.y = e.clientY;
-      placeCamera(camera, cueBallOf());
+      placeCamera(camera, cue);
     }
   });
 
@@ -1880,8 +2086,8 @@ function bindView(camera, cueBallOf) {
 
     if (e.ctrlKey || e.metaKey) {
       const k = Math.exp(step * 0.0016);
-      if (view.mode === 'overhead') {
-        orbit.dist = CLAMP(orbit.dist * k, 1200, 9000);
+      if (view.mode === 'orbit') {
+        orbit.dist = CLAMP(orbit.dist * k, 900, 12000);
       } else {
         view.pull = CLAMP(view.pull * k, CAM.pullMin, CAM.pullMax);
       }
@@ -1890,7 +2096,6 @@ function bindView(camera, cueBallOf) {
     }
 
     // 光滚轮 = 抬杆，1°/格（100 个 deltaY 单位算一格；滚上去=抬高）
-    if (view.mode !== 'aim') return;
     elevAccum -= step;
     const d = Math.trunc(elevAccum / 100);
     if (d === 0) return;
@@ -1900,9 +2105,15 @@ function bindView(camera, cueBallOf) {
   }, { passive: false });
 }
 
-/** 空格在趴姿与全台俯视之间往返 */
+/** 空格：当前机位 ⇄ 全台俯视（记得上一个预设，再按一次回去） */
+let lastPreset = '1';
 function toggleView(camera, cueBallOf) {
-  view.mode = view.mode === 'aim' ? 'overhead' : 'aim';
+  if (view.preset === '2') {
+    applyPreset(lastPreset === '2' ? '1' : lastPreset);
+  } else {
+    lastPreset = view.preset || '1';
+    applyPreset('2');
+  }
   placeCamera(camera, cueBallOf());
 }
 
@@ -2075,7 +2286,31 @@ function boot() {
       if (!play.active) toggleView(camera, cueBallOf);
       return;
     }
-    if ((e.key === 'r' || e.key === 'R') && !play.active) resetTable(ballMeshes);
+    if (play.active) { held.add(e.code); return; }
+
+    // 固定机位 1–5
+    if (e.key >= '1' && e.key <= '5' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      applyPreset(e.key);
+      placeCamera(camera, cueBallOf());
+      toast(`${e.key} · ${PRESETS[e.key].label}`);
+      return;
+    }
+    // C 回杆后跟随
+    if (e.key === 'c' || e.key === 'C') {
+      applyPreset('1');
+      placeCamera(camera, cueBallOf());
+      toast('C · 杆后跟随');
+      return;
+    }
+    // L 辅助线开关
+    if (e.key === 'l' || e.key === 'L') {
+      toast(toggleAidLine() ? '辅助线：开' : '辅助线：关');
+      return;
+    }
+    if (e.key === 'r' || e.key === 'R') {
+      resetTable(ballMeshes);
+      return;
+    }
     held.add(e.code);
   });
   window.addEventListener('keyup', e => held.delete(e.code));
@@ -2098,7 +2333,7 @@ function boot() {
     updatePlayback(dtMs, ballMeshes);
     syncCamera();
     updateCue(cueGroup, cueBallOf());
-    updateAimLines(aimLines, cueBallOf());
+    updateAimLines(aimLines, cueBallOf(), tableBalls);
     renderer.render(scene, camera);
 
     if (firstFrame) {
@@ -2113,8 +2348,10 @@ function boot() {
     scene, camera, orbit, renderer, ballMeshes, cueGroup,
     tableBalls, play, startShot, resetTable,
     CAM, aim, view, aimPose, overheadPose, currentPose, toggleView,
+    orbit, PRESETS, applyPreset, detachToOrbit,
     CUE, PULL, AIM, powerFromPull, applyAimDelta, charge, held, poseCue, shotFromAim,
     spinFromDisc, tipOffsetMm, squirtAngle, shotDirection, aimLines, refreshHud, bindSpinPad,
+    aids, toggleAidLine, firstHitDistance,
     test: runSuite,
   };
 }
