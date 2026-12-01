@@ -246,6 +246,67 @@
 <script type="module">
 import * as THREE from 'three';
 
+/* ════════════════════════════════════════════════════════════════════════
+   斯诺克 · 单文件网页版
+   ────────────────────────────────────────────────────────────────────────
+   双击打开（需联网取 three.js）。`?test` 在当前页跑裁判与物理的断言套件。
+   规格见 SPEC.md，工单见 tickets.md，调参记录见 .plans/rod-and-spin.md。
+
+   ── 已定稿的参数表 ──────────────────────────────────────────────────────
+   单位一律毫米 / 秒。渲染层统一乘 1/1000，避免两套单位互相污染。
+
+   台面（官方 12ft）
+     击球区          3569 × 1778 mm
+     球径            52.5 mm
+     角袋 / 中袋开口  86 / 104 mm
+     D 区半径        292 mm
+     袋口容差        真实 +0 / 标准 +4 / 休闲 +8 mm；库边弹性 0.80 / 0.78 / 0.74
+
+   物理
+     积分步长        1/240 s（固定；快球按相对位移再子步进）
+     球质量 / 重力    0.142 kg / 9810 mm/s²
+     滑动摩擦        0.20      滚动摩擦 0.025
+     球–球           恢复 0.95，切向摩擦 0.06（throw）
+     球–库           恢复 0.80（可被袋口档位覆盖），切向摩擦 0.35
+     自旋衰减        0.35 /s
+     静止判定        线速度 < 3 mm/s 且滑移 < 0.5 mm/s
+
+   出杆
+     后拉行程        30–240 mm → 力度 0.02–1.00（线性）
+     满力速度        8000 mm/s
+     击球点上限      0.72 × 球半径（再大就滑杆）
+     squirt         0.042 rad / 满偏移（抬杆 60° 时放大到 ~4.9°）
+     出杆灵敏度      ⌘+拖动 0.12°/px；⌘+滚轮 1°/格；瞄准 0.0026 rad/px
+
+   相机
+     趴姿            眼高 230mm（可调 45–900）、母球后 580mm、视场 50°
+     拉近下限        眼高 45mm → 俯角仅 1.2°，视线与桌面齐平
+
+   ── 操作 ────────────────────────────────────────────────────────────────
+   鼠标               瞄准（Shift 细调 ×0.1）
+   左键按住向下拖      后拉蓄力，松手出杆（不足 20px 取消）
+   ⌘/Ctrl + 滚轮或上下滑   抬杆 0–60°
+   Alt + 滚轮         眼高（趴下去看接触点）
+   滚轮               镜头远近
+   右键拖拽           环绕（绕母球；一开枪自动回杆后）
+   F / 1–5           环绕中心切换 / 固定机位
+   C / 空格           回杆后 / 全台俯视
+   方向键             调击球点（塞盘）
+   L / O / V / [ ]   辅助线档位 / 袋口宽容度 / 静音 / 音量
+   H                 手中球（在 D 区重新摆母球）
+   M / G             练习⇄热座 / 认输
+   P                 慢镜回放最近一杆
+   Backspace / R     撤销（仅练习）/ 重开一局
+   点画面             锁定鼠标；Esc 解锁
+
+   ── 文件结构（按依赖方向）──────────────────────────────────────────────
+   01 台面常量 · 02 物理内核 · 03 斯诺克裁判 · 04 页面内测试套件
+   05 程序化贴图 · 06 场景装配 · 07 瞄准状态与相机 · 08 出杆与轨迹回放
+   09 练习会话 · 10 台面之声 · 11 启动
+
+   唯一外部依赖：CDN 上的 three.js。其余全部代码生成（含贴图与音效）。
+   ════════════════════════════════════════════════════════════════════════ */
+
 /* ════════════════ 01 · 台面常量（毫米 / 秒） ════════════════
    官方 12ft 斯诺克台的实测数据。整个项目里唯一允许出现尺寸的地方：
    物理、规则、渲染都从这里取数，渲染层统一乘 1/1000 转成米。 */
@@ -3685,6 +3746,8 @@ function restartGame() {
   resetTable(scene3d.ballMeshes);
   game.frame = newFrame();
   game.snapshot = null;
+  game.fouls = [];
+  game.missCount = [0, 0];
   placingCue = false;
   refreshScore();
   refreshNotice();
@@ -4227,6 +4290,46 @@ function resetStats() {
   stats.shotTimes.length = 0;
 }
 
+/* ── 自适应分辨率（票 11）──
+   目标 60fps。帧时间持续超标就降像素比，有余量再升回去 —— 弱显卡上宁可糊一点也不掉帧。
+   CPU 侧实测每帧 0.25ms，真正的变量是 GPU 的像素填充与阴影，所以从这里让。 */
+const quality = {
+  maxRatio: Math.min(window.devicePixelRatio || 1, 2),
+  ratio: 0,
+  avgMs: 16.7,
+  cooldown: 0,
+};
+
+function applyPixelRatio(renderer) {
+  renderer.setPixelRatio(quality.ratio);
+  renderer.setSize(window.innerWidth, window.innerHeight, false);
+}
+
+function initQuality(renderer) {
+  // 起步不用满像素比：先给 1.5，跑得动再往上加
+  quality.ratio = Math.min(quality.maxRatio, 1.5);
+  applyPixelRatio(renderer);
+}
+
+function adaptQuality(renderer, dtMs) {
+  quality.avgMs = quality.avgMs * 0.92 + dtMs * 0.08;
+  if (quality.cooldown > 0) { quality.cooldown--; return; }
+
+  if (quality.avgMs > 26 && quality.ratio > 1) {
+    quality.ratio = Math.max(1, quality.ratio - 0.5);       // 掉得厉害就大幅降
+    applyPixelRatio(renderer);
+    quality.cooldown = 30;
+  } else if (quality.avgMs > 19 && quality.ratio > 1) {
+    quality.ratio = Math.max(1, quality.ratio - 0.25);
+    applyPixelRatio(renderer);
+    quality.cooldown = 45;
+  } else if (quality.avgMs < 13 && quality.ratio < quality.maxRatio) {
+    quality.ratio = Math.min(quality.maxRatio, quality.ratio + 0.25);
+    applyPixelRatio(renderer);
+    quality.cooldown = 120;
+  }
+}
+
 /* ════════════════ 11 · 启动 ════════════════ */
 
 function renderTestReport() {
@@ -4273,8 +4376,7 @@ function boot() {
     return;
   }
 
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-  renderer.setSize(window.innerWidth, window.innerHeight, false);
+  initQuality(renderer);
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.05;
   renderer.shadowMap.enabled = true;
@@ -4439,6 +4541,7 @@ function boot() {
     const now = performance.now();
     const dtMs = Math.min(80, now - prevT);    // 切后台回来时别把整杆一瞬间喷完
     prevT = now;
+    adaptQuality(renderer, dtMs);
 
     updateAimKeys(dtMs / 1000);
     updatePlayback(dtMs, ballMeshes);
@@ -4465,6 +4568,7 @@ function boot() {
     isMissShot, hidePrompt,
     audio, ensureAudio, setVolume, toggleMute, playSoundEvent, drainSoundEvents,
     startReplay, replaySpeedFor, replayLimitSec, stats, statSummary, resetStats, markReady,
+    quality, adaptQuality, initQuality,
     DIFFICULTY, settings, difficultyOf, cycleDifficulty, aids, aidLabel, firstHit,
     store,
     snapshotPractice, spotFree, withTable,
