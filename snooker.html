@@ -452,14 +452,19 @@ function railInnerContour() {
 const BALL_GAP = 0.2;                              // 摆球时留的缝，避免初始重叠
 const CONTACT = T.ballDiameter + BALL_GAP;         // 相邻球心距 52.7
 const ROW_STEP = CONTACT * Math.sqrt(3) / 2;       // 三角行距 45.64
-const APEX_X = SPOTS.pink.x - CONTACT;
+/**
+ * WPBSA 规则 2(a)(i)：红球成等边三角形，**顶点在粉球点的顶库一侧**（"above the Pink Spot"），
+ * 尽量靠近粉球点但不占用它；**底边与顶库平行**。
+ * 所以红球堆落在粉球与黑球之间，而不是蓝球与粉球之间。
+ */
+const APEX_X = SPOTS.pink.x + CONTACT;
 
-/** 15 颗红球：顶点朝粉球，底边朝 baulk 端 */
+/** 15 颗红球：顶点贴着粉球的顶库侧，向顶库方向展开，底边平行于顶库 */
 function redRack() {
   const out = [];
   for (let row = 0; row < 5; row++) {
     for (let j = 0; j <= row; j++) {
-      out.push({ x: APEX_X - row * ROW_STEP, z: (j - row / 2) * CONTACT });
+      out.push({ x: APEX_X + row * ROW_STEP, z: (j - row / 2) * CONTACT });
     }
   }
   return out;
@@ -1291,12 +1296,19 @@ testCase('母球在 D 区内', () => {
   ok(cue.x <= BAULK_X, '母球应在 baulk 线后侧');
 });
 
-testCase('红球堆不压粉球点、全部在蓝点之后', () => {
+testCase('红球堆在粉球与黑球之间（WPBSA 规则 2(a)(i)）', () => {
   const reds = LAYOUT.filter(b => b.kind === 'red');
+  const apex = reds.reduce((a, b) => (b.x < a.x ? b : a));
+  const base = reds.reduce((a, b) => (b.x > a.x ? b : a));
+
+  // 顶点紧贴粉球、且在其顶库一侧，不压粉球点
+  ok(apex.x > SPOTS.pink.x, `顶点应在粉球点的顶库一侧（粉 ${SPOTS.pink.x}，顶点 ${apex.x.toFixed(1)}）`);
+  ok(Math.hypot(apex.x - SPOTS.pink.x, apex.z - SPOTS.pink.z) >= T.ballDiameter - 1e-9, '顶点压到粉球点了');
+  // 整堆都在粉球与黑球之间
+  ok(base.x < SPOTS.black.x, `底边应在黑球点之前（底 ${base.x.toFixed(1)}，黑 ${SPOTS.black.x}）`);
   for (const r of reds) {
-    const toPink = Math.hypot(r.x - SPOTS.pink.x, r.z - SPOTS.pink.z);
-    ok(toPink >= T.ballDiameter - 1e-9, `${r.id} 压到粉球点`);
-    ok(r.x > SPOTS.blue.x, `${r.id} 应在蓝点之后`);
+    ok(r.x > SPOTS.pink.x, `${r.id} 落在了粉球的 baulk 侧`);
+    ok(Math.hypot(r.x - SPOTS.black.x, r.z - SPOTS.black.z) >= T.ballDiameter - 1e-9, `${r.id} 压到黑球点`);
   }
 });
 
