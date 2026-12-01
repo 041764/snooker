@@ -206,7 +206,7 @@
     <div>眼高 <b id="heightreadout">230mm</b></div>
   </div>
 </div>
-<div id="hint">鼠标瞄准（Shift 细调） · 左键后拉蓄力，松手出杆 · ⌘/Ctrl+滚轮或上下滑 抬杆 · Alt+滚轮 眼高 · 滚轮 距离 · 右键拖拽环绕 · F 换环绕中心 · 1–5 机位 · C 回杆后 · 空格俯视 · 方向键调塞盘 · L 辅助线 · <b>Backspace 撤销</b> · R 重开 · 点画面锁定鼠标，<b>Esc</b> 解锁 · <a href="?test">?test</a></div>
+<div id="hint">鼠标瞄准（Shift 细调） · 左键后拉蓄力，松手出杆 · ⌘/Ctrl+滚轮或上下滑 抬杆 · Alt+滚轮 眼高 · 滚轮 距离 · 右键拖拽环绕 · F 换环绕中心 · 1–5 机位 · C 回杆后 · 空格俯视 · 方向键调塞盘 · L 辅助线 · H 手中球 · M 切模式 · G 认输 · [ ] 音量 · V 静音 · Backspace 撤销 · R 重开 · 点画面锁定鼠标，<b>Esc</b> 解锁 · <a href="?test">?test</a></div>
 <div id="boot"><span>正在搭台</span><span class="err" id="boot-err"></span></div>
 <div id="score">
   <span class="mode" id="modelabel">练习</span>
@@ -467,6 +467,12 @@ function yawRotate(vx, vz, ang) {
   return { x: vx * c + vz * s, z: -vx * s + vz * c };
 }
 
+/** 记一个碰撞事件（给音效用）。撞得太密就丢掉，避免一杆开几百个对象 */
+function pushEvent(info, kind, speed, extra) {
+  if (!info || !info.events || info.events.length > 600) return;
+  info.events.push({ kind, t: info.t || 0, speed, ...(extra || {}) });
+}
+
 /** 摆位 → 可积分的球状态。角速度三轴全开，第 3 票的拉杆 / 塞都靠它。 */
 function initBody(b) {
   return {
@@ -593,6 +599,7 @@ function resolveBallPair(a, b, info) {
   const jn = (1 + PHYS.eBall) * vn * m * 0.5;
   a.vx -= (jn * nx) / m; a.vz -= (jn * nz) / m;
   b.vx += (jn * nx) / m; b.vz += (jn * nz) / m;
+  pushEvent(info, 'ball', vn, { a: a.id, b: b.id });
 
   // 接触点表面速度之差 → 切向摩擦，这是 throw 的来源
   const cax = R * nx, caz = R * nz;
@@ -645,6 +652,7 @@ function resolveCushions(b, info) {
     const jn = -(1 + PHYS.eCushion) * vn * m;
     b.vx += (jn * nx) / m;
     b.vz += (jn * nz) / m;
+    pushEvent(info, 'cushion', Math.abs(vn), { id: b.id });
 
     // 切向：库皮抓住球的横向表面速度，侧旋由此改变反弹角
     const tx = -nz, tz = nx;
@@ -674,6 +682,8 @@ function checkPockets(bodies, tSec, info, pottedAt) {
       b.pocket = p.id;
       info.potted.push(b.id);
       pottedAt[b.id] = tSec * 1000;
+      info.t = tSec;                          // 落袋时刻用子步终点
+      pushEvent(info, 'pot', 0, { id: b.id, pocket: p.id });
       break;
     }
   }
@@ -698,11 +708,18 @@ function checkOffTable(bodies, info) {
 function simulateShot(layout, shot) {
   const bodies = layout.filter(b => b.onTable !== false).map(initBody);
   const n = bodies.length;
-  const info = { firstContact: null, cushionContacts: new Set(), potted: [], offTable: [] };
+  const info = { firstContact: null, cushionContacts: new Set(), potted: [], offTable: [], events: [], t: 0 };
   const pottedAt = Object.create(null);
+
+  /** 记一个碰撞事件（给音效用）。撞得太密就丢掉，避免一杆开几百个对象 */
+  const emit = (kind, tSec, speed, extra) => {
+    if (info.events.length > 600) return;
+    info.events.push({ kind, t: tSec, speed, ...(extra || {}) });
+  };
 
   const cue = bodies.find(b => b.id === 'cue');
   const speed0 = cue ? strikeCue(cue, shot || {}) : 0;
+  if (speed0 > 0) emit('strike', 0, speed0, { power: (shot && shot.power) || 0 });
 
   const data = [];
   const pushFrame = () => { for (const b of bodies) data.push(b.x, b.z); };
@@ -721,6 +738,7 @@ function simulateShot(layout, shot) {
     const h = h0 / sub;
 
     for (let k = 0; k < sub; k++) {
+      info.t = t;                                    // 碰撞事件的时刻
       for (const b of bodies) if (b.onTable) integrateBall(b, h);
 
       for (let i = 0; i < n; i++) {
@@ -774,6 +792,7 @@ function simulateShot(layout, shot) {
     durationMs: (frames - 1) * frameMs,
     pottedAt,
     pocketOf: Object.fromEntries(bodies.filter(b => b.pocket).map(b => [b.id, b.pocket])),
+    events: info.events,
     track: { frameMs, ids: bodies.map(b => b.id), data: Float32Array.from(data) },
   };
 }
@@ -1972,6 +1991,37 @@ testCase('认输：对手赢下本局；热座模式禁止撤销', () => {
   hideScorecard();
   game.mode = savedMode;
   game.frame = newFrame();
+});
+
+testCase('物理层吐出带时间的碰撞事件（音效的声源）', () => {
+  const r = simulateShot(tableOf([
+    { id: 'cue', kind: 'cue', x: -800, z: 0 },
+    { id: 'red-0', kind: 'red', x: 400, z: 0 },
+  ]), { yaw: 0, power: 0.5 });
+
+  ok(Array.isArray(r.events) && r.events.length > 0, '应该产出碰撞事件');
+  ok(r.events.some(e => e.kind === 'strike'), '应有出杆声');
+  ok(r.events.some(e => e.kind === 'ball'), '应有球–球碰撞声');
+  ok(r.events.some(e => e.kind === 'cushion'), '应有球–库碰撞声');
+
+  // 时间必须落在模拟区间内，且单调不减（音频按这个顺序点火）
+  let prev = -1;
+  for (const e of r.events) {
+    ok(e.t >= prev - 1e-9, `事件时间倒退了：${prev} → ${e.t}`);
+    ok(e.t <= r.durationMs / 1000 + 0.02, `事件时间 ${e.t.toFixed(3)}s 超出模拟区间`);
+    prev = e.t;
+  }
+
+  // 轻碰与重打的速度必须差得开（声音才有强弱之分）
+  const speeds = r.events.filter(e => e.kind === 'ball').map(e => e.speed);
+  ok(Math.max(...speeds) > 3 * Math.min(...speeds) || speeds.length === 1, '碰撞速度应该有明显差异');
+
+  // 落袋事件带袋口 id
+  const pot = simulateShot(tableOf(
+    [{ id: 'cue', kind: 'cue', x: 1600, z: 700 }, { id: 'red-0', kind: 'red', x: 1700, z: 800 }],
+  ), { yaw: Math.PI / 4, power: 0.2 });
+  const ev = pot.events.find(e => e.kind === 'pot');
+  ok(ev && ev.pocket, '落袋事件应带袋口 id');
 });
 
 /* ── 物理内核：只断言行为，不断言摩擦系数的具体数值 ── */
@@ -3308,7 +3358,7 @@ function toggleView(camera, cueBallOf) {
    台面真实状态在这里（毫米），渲染层每帧画的是算好的轨迹。 */
 
 const tableBalls = LAYOUT.map(b => ({ ...b }));
-const play = { active: false, t: 0, result: null, last: null };
+const play = { active: false, t: 0, result: null, last: null, evIndex: 0 };
 
 function placeMeshes(ballMeshes) {
   if (!ballMeshes) return;                 // 自测环境里没有渲染层，直接跳过
@@ -3350,6 +3400,7 @@ function startShot(shot) {
   const result = simulateShot(tableBalls, s);
   play.result = result;
   play.t = 0;
+  play.evIndex = 0;
   play.active = true;
   return result;
 }
@@ -3379,6 +3430,7 @@ function updatePlayback(dtMs, ballMeshes) {
   const d = res.track.data;
 
   play.t += dtMs;
+  drainSoundEvents(res, play.t);                 // 该响的碰撞按时间点火
   const ft = play.t / res.track.frameMs;
   const f0 = CLAMP(Math.floor(ft), 0, frames - 1);
   const f1 = Math.min(frames - 1, f0 + 1);
@@ -3795,7 +3847,152 @@ function refreshScore() {
     + `<span>${tail}</span>`;
 }
 
-/* ════════════════ 10 · 启动 ════════════════ */
+/* ════════════════ 10 · 台面之声 ════════════════
+   全程序合成，零音频文件：滑块、噪声、滤波、包络。
+   声源是物理层吐出的碰撞事件（带时间），回放时按时间点火。
+
+   声音设计：
+   · 球–球：高频短促的“嗒”，力度决定音高与期限
+   · 球–库：低频、更闷、更长 → “啸”
+   · 落袋：低频闷响 + 网兜沙响
+   · 出杆：皮头摩擦的一声“嚓” */
+
+const audio = {
+  ctx: null,
+  master: null,
+  volume: store.get('volume', 0.7),
+  muted: false,
+  noiseBuf: null,
+};
+
+/** 第一次用户操作时才能创建 AudioContext（浏览器策略） */
+function ensureAudio() {
+  if (audio.ctx) {
+    if (audio.ctx.state === 'suspended') audio.ctx.resume().catch(() => {});
+    return audio.ctx;
+  }
+  const AC = window.AudioContext || window.webkitAudioContext;
+  if (!AC) return null;
+  try {
+    audio.ctx = new AC();
+  } catch {
+    return null;
+  }
+  audio.master = audio.ctx.createGain();
+  audio.master.gain.value = audio.muted ? 0 : audio.volume;
+  audio.master.connect(audio.ctx.destination);
+
+  // 一段 0.25s 的白噪声，所有“嗒/啸/沙”都从它里切
+  const len = Math.ceil(audio.ctx.sampleRate * 0.25);
+  const buf = audio.ctx.createBuffer(1, len, audio.ctx.sampleRate);
+  const d = buf.getChannelData(0);
+  for (let i = 0; i < len; i++) d[i] = Math.random() * 2 - 1;
+  audio.noiseBuf = buf;
+  return audio.ctx;
+}
+
+function setVolume(v) {
+  audio.volume = CLAMP(v, 0, 1);
+  if (audio.master) audio.master.gain.value = audio.muted ? 0 : audio.volume;
+  store.set('volume', audio.volume);
+  return audio.volume;
+}
+
+function toggleMute() {
+  audio.muted = !audio.muted;
+  if (audio.master) audio.master.gain.value = audio.muted ? 0 : audio.volume;
+  return audio.muted;
+}
+
+/** 一段带通噪声（沙/嚓） */
+function noiseHit(when, gain, decay, freq, q) {
+  const ctx = audio.ctx;
+  const src = ctx.createBufferSource();
+  src.buffer = audio.noiseBuf;
+  const bp = ctx.createBiquadFilter();
+  bp.type = 'bandpass';
+  bp.frequency.value = freq;
+  bp.Q.value = q;
+  const g = ctx.createGain();
+  g.gain.setValueAtTime(Math.max(gain, 1e-4), when);
+  g.gain.exponentialRampToValueAtTime(1e-4, when + decay);
+  src.connect(bp).connect(g).connect(audio.master);
+  src.start(when, Math.random() * 0.2, decay + 0.02);
+}
+
+/** 一段带音高下滑的震铃（嗒/啸的本体） */
+function toneHit(when, gain, decay, freq, toFreq, type) {
+  const ctx = audio.ctx;
+  const osc = ctx.createOscillator();
+  osc.type = type || 'triangle';
+  osc.frequency.setValueAtTime(freq, when);
+  osc.frequency.exponentialRampToValueAtTime(Math.max(toFreq, 20), when + decay);
+  const g = ctx.createGain();
+  g.gain.setValueAtTime(Math.max(gain, 1e-4), when);
+  g.gain.exponentialRampToValueAtTime(1e-4, when + decay);
+  osc.connect(g).connect(audio.master);
+  osc.start(when);
+  osc.stop(when + decay + 0.02);
+}
+
+const SOUND = Object.freeze({
+  ballFullSpeed: 4000,        // 到这个速度声音就满
+  cushionFullSpeed: 2600,
+});
+
+/** 播一个物理事件。t 是相对于出杆时刻的偏移（秒）。 */
+function playSoundEvent(ev, atSec) {
+  if (!audio.ctx || audio.muted) return;
+  const when = Math.max(audio.ctx.currentTime, atSec);
+  const sp = ev.speed || 0;
+
+  if (ev.kind === 'ball') {
+    const k = CLAMP(sp / SOUND.ballFullSpeed, 0, 1);
+    if (k < 0.02) return;
+    // 清脆：高频带通 + 短促震铃；力度拉音高与包络
+    noiseHit(when, 0.10 + 0.30 * k, 0.030, 2200 + 1500 * k, 1.2);
+    toneHit(when, 0.06 + 0.22 * k, 0.050 + 0.020 * k, 1500 + 1100 * k, 900 + 500 * k, 'triangle');
+    return;
+  }
+
+  if (ev.kind === 'cushion') {
+    const k = CLAMP(sp / SOUND.cushionFullSpeed, 0, 1);
+    if (k < 0.03) return;
+    // 啸：低频、更闷、比球声更短（不拖长音）
+    noiseHit(when, 0.05 + 0.14 * k, 0.026, 420 + 260 * k, 0.95);
+    toneHit(when, 0.04 + 0.10 * k, 0.038, 260 + 120 * k, 150, 'sine');
+    return;
+  }
+
+  if (ev.kind === 'pot') {
+    // 袋底闷响
+    toneHit(when, 0.30, 0.20, 150, 70, 'sine');
+    noiseHit(when, 0.16, 0.05, 900, 0.8);
+    // 网兜沙响，拖后一点
+    noiseHit(when + 0.035, 0.10, 0.20, 2600, 0.6);
+    return;
+  }
+
+  if (ev.kind === 'strike') {
+    const k = CLAMP(ev.power || 0, 0, 1);
+    noiseHit(when, 0.05 + 0.09 * k, 0.045, 1500 + 700 * k, 1.4);
+    toneHit(when, 0.03 + 0.05 * k, 0.035, 320, 180, 'sine');
+  }
+}
+
+/** 回放时把到期的事件一次性点掉 */
+function drainSoundEvents(res, playMs) {
+  if (!res || !res.events) return;
+  const limit = playMs / 1000;
+  let fired = 0;
+  while (play.evIndex < res.events.length && res.events[play.evIndex].t <= limit) {
+    const ev = res.events[play.evIndex++];
+    if (fired++ > 24) continue;                   // 被大幅跳帧时不要炸耳朵
+    playSoundEvent(ev, audio.ctx ? audio.ctx.currentTime : 0);
+  }
+}
+
+/* ════════════════ 11 · 启动 ════════════════ */
 
 function renderTestReport() {
   const host = document.getElementById('tests');
@@ -3890,8 +4087,12 @@ function boot() {
   bindSpinPad();
   refreshHud();
 
+  // 第一次用户操作时把音频上下文唤醒（浏览器策略）
+  window.addEventListener('pointerdown', ensureAudio);
+  window.addEventListener('keydown', ensureAudio);
+
   window.addEventListener('keydown', e => {
-    // 记分卡 / 弹层开着时，任意键就是“继续”或忽略
+  // 记分卡 / 弹层开着时，任意键就是“继续”或忽略
     if (scorecardShown()) {
       e.preventDefault();
       hideScorecard();
@@ -3932,6 +4133,16 @@ function boot() {
       return;
     }
     if (e.key === 'Escape' && placingCue) { cancelPlaceCueBall(); return; }
+    // 音量： [ ] 减增 10%，V 静音
+    if (e.key === '[' || e.key === ']') {
+      const v = setVolume(audio.volume + (e.key === ']' ? 0.1 : -0.1));
+      toast(`音量 ${Math.round(v * 100)}%`);
+      return;
+    }
+    if (e.key === 'v' || e.key === 'V') {
+      toast(toggleMute() ? '静音' : `音量 ${Math.round(audio.volume * 100)}%`);
+      return;
+    }
     // M 切模式（练习 ⇄ 热座）
     if (e.key === 'm' || e.key === 'M') {
       setMode(game.mode === 'match' ? 'practice' : 'match');
@@ -4004,6 +4215,7 @@ function boot() {
     showScorecard, hideScorecard, scorecardShown, SPOT_PRIORITY,
     setMode, concede, askChoice, promptShown, replayAfterMiss, isPractice, game, restartGame,
     isMissShot, hidePrompt,
+    audio, ensureAudio, setVolume, toggleMute, playSoundEvent, drainSoundEvents,
     snapshotPractice, spotFree, withTable,
     inD, clampToD, touchingBallOn, isSnookered, hasDirectPath, placeCueBallAt, beginPlaceCueBall,
     cancelPlaceCueBall, refreshNotice,
