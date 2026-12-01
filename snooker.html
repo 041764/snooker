@@ -41,6 +41,22 @@
   #hudtext { font-size: 12px; line-height: 1.75; letter-spacing: .03em; color: #6f808d; }
   #hudtext b { color: #ccd8e2; font-weight: 600; }
 
+  /* 力量条：和塞盘同高，从下往上长 */
+  #powerbar {
+    position: relative; width: 15px; height: 96px; border-radius: 4px;
+    background: rgba(120,150,175,.16); border: 1px solid #39434e; overflow: hidden;
+  }
+  #powerfill {
+    position: absolute; left: 0; right: 0; bottom: 0; height: 0%;
+    background: linear-gradient(0deg, #3fd08a 0%, #a6d84a 38%, #ffc14d 68%, #ff6b5a 100%);
+    background-size: 100% 94px; background-position: bottom;
+    transition: height .04s linear;
+  }
+  #powerpct {
+    position: absolute; left: 0; right: 0; bottom: -17px; text-align: center;
+    font-size: 10px; color: #78899a; font-variant-numeric: tabular-nums;
+  }
+
   /* 指针锁定后的准心（锁定状态下系统光标是隐藏的） */
   #crosshair {
     position: fixed; left: 50%; top: 50%; width: 7px; height: 7px; margin: -3.5px 0 0 -3.5px;
@@ -112,6 +128,7 @@
 <canvas id="scene"></canvas>
 <div id="hud">
   <div id="spinpad" title="拖动设置击球点 · 双击归零"><i id="spindot"></i></div>
+  <div id="powerbar" title="力量"><i id="powerfill"></i><span id="powerpct">0%</span></div>
   <div id="hudtext">
     <div>抬杆 <b id="elevreadout">0°</b></div>
     <div>击球点 <b id="spinreadout">中杆</b></div>
@@ -164,7 +181,7 @@ const BAULK_X = -HALF_L + T.baulkFromBaulk; // -1047.5
 
 /** 袋口圆半径：必须大于库皮退让量，否则木框会盖住袋口开口 */
 const HOLE_CORNER_R = 72;
-const HOLE_MIDDLE_R = 62;
+const HOLE_MIDDLE_R = 54;   // 袋口半宽 52；取 54 刚好盖住两颗牙的端点，不留台阶
 
 /** 两条库皮在袋口处的退让量（袋口漏斗由此形成） */
 const JAW_CORNER = T.cornerMouth / Math.SQRT2; // 60.81
@@ -189,6 +206,35 @@ const COLOURS = Object.freeze([
   { id: 'black',  value: 7, hex: 0x0b0b0e },
 ]);
 
+/* ── 袋口的进球判定线 ──
+   球心必须**穿过两颗牙之间的袋口线**才算进，而不是“进入某个圆”。
+   旧版拿洞口圆的半径当进球半径，结果贴库滚过的球球心离中袋中心只有 26mm，
+   直接被吃掉；而牙口永远轮不到碰撞，所以“晍袋而出”根本不可能发生。
+   现在：中袋袋口线宽 104mm、角袋 86mm，扣掉球径后球心只有 ±25.75 / ±16.75 的余量。
+   贴库球的球心在库线内侧 26.25mm，永远过不了袋口线 —— 滚过中袋不掉，
+   这正是真实斯诺克的经典现象。x / z / r 只用于渲染。 */
+function mouthOf(p) {
+  const sx = Math.sign(p.x);
+  const sz = Math.sign(p.z);
+  if (p.corner) {
+    const k = Math.SQRT1_2;                       // 角袋的袋口线是斜的
+    return {
+      x: p.x - sx * JAW_CORNER / 2,
+      z: p.z - sz * JAW_CORNER / 2,
+      out: { x: sx * k, z: sz * k },
+      tangent: { x: -sz * k, z: sx * k },
+      halfWidth: T.cornerMouth / 2 - BALL_R,
+    };
+  }
+  return {
+    x: p.x,
+    z: p.z,
+    out: { x: 0, z: sz },
+    tangent: { x: 1, z: 0 },
+    halfWidth: T.middleMouth / 2 - BALL_R,
+  };
+}
+
 const POCKETS = Object.freeze([
   { id: 'corner-pp', x:  HALF_L, z:  HALF_W, r: HOLE_CORNER_R, corner: true },
   { id: 'corner-pn', x:  HALF_L, z: -HALF_W, r: HOLE_CORNER_R, corner: true },
@@ -196,7 +242,7 @@ const POCKETS = Object.freeze([
   { id: 'corner-nn', x: -HALF_L, z: -HALF_W, r: HOLE_CORNER_R, corner: true },
   { id: 'middle-p',  x: 0,       z:  HALF_W, r: HOLE_MIDDLE_R, corner: false },
   { id: 'middle-n',  x: 0,       z: -HALF_W, r: HOLE_MIDDLE_R, corner: false },
-]);
+].map(p => ({ ...p, mouth: mouthOf(p) })));
 
 /** 六段库皮：[a → b] 是鼻尖线，n 是向台外的法线 */
 const CUSHION_SEGMENTS = Object.freeze([
@@ -520,13 +566,15 @@ function resolveCushions(b, info) {
   }
 }
 
-/* ── 落袋：球心进入袋口圆即捕获，不做「接近就吸进去」的吸附 ── */
+/* ── 落袋：球心穿过袋口线且在两颗牙之间才算进（见 mouthOf 的注释） ── */
 function checkPockets(bodies, tSec, info, pottedAt) {
   for (const b of bodies) {
     if (!b.onTable) continue;
     for (const p of POCKETS) {
-      const dx = b.x - p.x, dz = b.z - p.z;
-      if (dx * dx + dz * dz > p.r * p.r) continue;
+      const mo = p.mouth;
+      const dx = b.x - mo.x, dz = b.z - mo.z;
+      if (dx * mo.out.x + dz * mo.out.z < 0) continue;                       // 还没穿过袋口线
+      if (Math.abs(dx * mo.tangent.x + dz * mo.tangent.z) > mo.halfWidth) continue;  // 从牙缝外擦过
       b.onTable = false;
       b.vx = b.vz = b.wx = b.wy = b.wz = 0;
       b.pocket = p.id;
@@ -818,13 +866,17 @@ testCase('两个机位都在台面上方，俯视远高于趴姿，注视点沿�
 });
 
 testCase('后拉 60mm 起算 0.12、340mm 满力，越界夹取且单调', () => {
-  near(powerFromPull(PULL.min), 0.12, 1e-9, '起拉点');
+  near(powerFromPull(PULL.min), PULL.minPower, 1e-9, '起拉点');
   near(powerFromPull(PULL.max), 1.0, 1e-9, '满力点');
   near(powerFromPull((PULL.min + PULL.max) / 2), (PULL.minPower + 1) * 0.5, 1e-9, '中点应线性');
 
   eq(powerFromPull(0), PULL.minPower, '小于起拉点应取最小力');
   eq(powerFromPull(-500), PULL.minPower, '负后拉应取最小力');
   eq(powerFromPull(PULL.max + 1000), 1, '超出行程应封顶到满力');
+
+  // 最小力度必须真的能“轻推”（旧版 0.12 = 960mm/s 太粗）
+  const softest = PULL.minPower * PHYS.maxSpeed;
+  ok(softest <= 300, `最小出球速度 ${softest.toFixed(0)}mm/s 还是太硬`);
 
   let prev = -1;
   for (let mm = 0; mm <= 500; mm += 5) {
@@ -1106,6 +1158,38 @@ testCase('⌘/Ctrl + 垂直滑动或滚轮调抬杆：向上抬高、两种事�
       ok(v >= 0 && v <= 60, `抬杆角 ${v} 跑出 0–60`);
     }
   }
+});
+
+/* ── 袋口：进球判定不是“进入某个圆”，而是“球心穿过两牙之间的袋口线” ── */
+
+testCase('贴库滚过中袋不会掉（旧版直接吃掉）', () => {
+  // 球心贴着顶库（距库线正好一个球径）沿 +x 滚过中袋；力度只够滑过中袋、到不了角袋
+  const z = HALF_W - BALL_R;
+  const r = simulateShot(tableOf([{ id: 'cue', kind: 'cue', x: -300, z }]), { yaw: 0, power: 0.08 });
+  ok(!r.potted.includes('cue'), `贴库球滚过中袋被吃掉了（potted=${r.potted.join(',')}）`);
+  const p = r.finalPositions['cue'];
+  ok(p && p.x > 100, `贴库球应该滚过中袋继续前进，实际停在 x=${p ? p.x.toFixed(0) : 'n/a'}`);
+});
+
+testCase('正对中袋的球仍然进', () => {
+  const r = simulateShot(
+    tableOf([{ id: 'cue', kind: 'cue', x: 0, z: HALF_W - 700 }]),
+    { yaw: Math.PI / 2, power: 0.2 },
+  );
+  ok(r.potted.includes('cue'), '正对中袋中心应该进袋');
+});
+
+testCase('打在中袋牙口上会晍出来，而不是被吸进', () => {
+  // 球心瞄准袋口宽度之外的区域：应该撞上牙、被弹回台面
+  const offAxis = T.middleMouth / 2 - BALL_R + 8;      // 超出袋口线可供球心通过的宽度
+  const r = simulateShot(
+    tableOf([{ id: 'cue', kind: 'cue', x: offAxis, z: HALF_W - 700 }]),
+    { yaw: Math.PI / 2, power: 0.2 },
+  );
+  ok(!r.potted.includes('cue'), `打在牙口上的球不应该进（potted=${r.potted.join(',')}）`);
+  const p = r.finalPositions['cue'];
+  ok(p, '球应该还在台面上');
+  ok(p.z < HALF_W - 100, `球应该被牙口弹回台面，实际 z=${p.z.toFixed(0)}`);
 });
 
 /* ── 物理内核：只断言行为，不断言摩擦系数的具体数值 ── */
@@ -1867,9 +1951,9 @@ const rightOf = yaw => ({ x: -Math.sin(yaw), z: Math.cos(yaw) });
    pullMax 定为 240 而不是 340：皮头后拉到 240mm 时已经压在画面下边界上方 4.6°，
    再大就会掉出视野，而“看得见自己拉了多远”是本票的验收项（见交付记录 D20）。 */
 const PULL = Object.freeze({
-  min: 60,          // 后拉不足 60mm 视为取消，不出杆
+  min: 30,          // 后拉不足 30mm 视为取消，不出杆
   max: 240,         // 240mm 满力
-  minPower: 0.12,
+  minPower: 0.02,   // 最小力度 160mm/s。原来 0.12（960mm/s）对控球太粗了
   pxToMm: 1.5,      // 鼠标竖直方向 1px = 1.5mm 后拉
 });
 
@@ -2137,6 +2221,16 @@ function toast(msg) {
   toastTimer = setTimeout(() => el.classList.remove('show'), 1400);
 }
 
+/** 力量条：显示当前力度（不是后拉比例 —— 两者在低端差很多） */
+function updatePowerBar() {
+  const fill = document.getElementById('powerfill');
+  const pct = document.getElementById('powerpct');
+  if (!fill) return;
+  const p = charge.active ? CLAMP(aim.power, 0, 1) : 0;
+  fill.style.height = `${p * 100}%`;
+  if (pct) pct.textContent = `${Math.round(p * 100)}%`;
+}
+
 /** 眼高标尺：0 = 台面，最高量到 600mm（超过就顶到头，数字仍给真值） */
 const GAUGE_MAX_MM = 600;
 
@@ -2161,6 +2255,7 @@ function refreshHud() {
   const heightEl = document.getElementById('heightreadout');
   if (heightEl) heightEl.textContent = `${Math.round(view.height)}mm`;
   updateGauge();
+  updatePowerBar();
 
   const spinEl = document.getElementById('spinreadout');
   if (!spinEl) return;
@@ -2338,6 +2433,7 @@ function bindView(camera, cueBallOf) {
     if (drag.btn === 0 && charge.active) {
       charge.pull = CLAMP(charge.pull + dy * PULL.pxToMm, 0, PULL.max);
       aim.power = charge.pull >= PULL.min ? powerFromPull(charge.pull) : 0;
+      updatePowerBar();
       return;
     }
 
@@ -2370,6 +2466,7 @@ function bindView(camera, cueBallOf) {
     const pull = charge.pull;
     charge.pull = 0;
     aim.power = 0;
+    updatePowerBar();
     if (pull < PULL.min) return;              // 点一下、或者拉太少 → 取消，不出杆
     startShot(shotFromAim(powerFromPull(pull)));
   };
@@ -2663,7 +2760,7 @@ function boot() {
     orbit, PRESETS, applyPreset, detachToOrbit, retargetOrbit, toggleOrbitFocus, returnToFollow,
     CUE, PULL, AIM, powerFromPull, applyAimDelta, charge, held, poseCue, shotFromAim,
     spinFromDisc, tipOffsetMm, clampSpin, squirtAngle, shotDirection, aimLines, refreshHud, bindSpinPad, paintSpinPad,
-    updateGauge,
+    updateGauge, updatePowerBar,
     elevationFromDrag, elevationFromWheel, ELEV_PER_PX,
     updateAimKeys, updateCue, updateAimLines, placeCamera,
     aids, toggleAidLine, firstHitDistance,
