@@ -41,6 +41,16 @@
   #hudtext { font-size: 12px; line-height: 1.75; letter-spacing: .03em; color: #6f808d; }
   #hudtext b { color: #ccd8e2; font-weight: 600; }
 
+  /* 计分条 */
+  #score {
+    position: fixed; left: 18px; top: 16px; display: flex; gap: 18px; align-items: baseline;
+    font-size: 12px; letter-spacing: .05em; color: #6f808d; user-select: none;
+    pointer-events: none; z-index: 3;
+  }
+  #score b { font-size: 20px; color: #e6eef6; font-weight: 600; font-variant-numeric: tabular-nums; }
+  #score .best b { color: #7bd8ff; }
+  #score .mode { color: #4d5d6a; }
+
   /* 力量条：和塞盘同高，从下往上长 */
   #powerbar {
     position: relative; width: 15px; height: 96px; border-radius: 4px;
@@ -135,8 +145,14 @@
     <div>眼高 <b id="heightreadout">230mm</b></div>
   </div>
 </div>
-<div id="hint">鼠标瞄准（Shift 细调） · 左键后拉蓄力，松手出杆 · <b>⌘/Ctrl+滚轮或上下滑 抬杆</b> · <b>Alt+滚轮 眼高</b> · <b>滚轮 距离</b> · 右键拖拽环绕 · F 换环绕中心 · 1–5 机位 · C 回杆后 · 空格俯视 · 方向键调塞盘 · L 辅助线 · R 复位 · 点画面锁定鼠标，<b>Esc</b> 解锁 · <a href="?test">?test</a></div>
+<div id="hint">鼠标瞄准（Shift 细调） · 左键后拉蓄力，松手出杆 · ⌘/Ctrl+滚轮或上下滑 抬杆 · Alt+滚轮 眼高 · 滚轮 距离 · 右键拖拽环绕 · F 换环绕中心 · 1–5 机位 · C 回杆后 · 空格俯视 · 方向键调塞盘 · L 辅助线 · <b>Backspace 撤销</b> · R 重开 · 点画面锁定鼠标，<b>Esc</b> 解锁 · <a href="?test">?test</a></div>
 <div id="boot"><span>正在搭台</span><span class="err" id="boot-err"></span></div>
+<div id="score">
+  <span class="mode">练习</span>
+  <span>单杆 <b id="breakval">0</b></span>
+  <span class="best">最佳 <b id="bestval">0</b></span>
+  <span id="redsval">红球 15</span>
+</div>
 <div id="gauge">
   <div class="track"></div>
   <div class="fill"></div>
@@ -1520,6 +1536,60 @@ testCase('applyShotResult 不改动传入的 frame', () => {
   eq(JSON.stringify(f0), before, '原 frame 被就地修改了');
 });
 
+/* ── 练习会话：重摆是闭环的前提（完整让位顺序与用例归票 6） ── */
+
+/** 临时把台面弄脏再还原，避免污染后面的用例 */
+function withTable(mutate, run) {
+  const saved = tableBalls.map(b => ({ id: b.id, x: b.x, z: b.z, onTable: b.onTable }));
+  try {
+    return run();
+  } finally {
+    for (const b of tableBalls) {
+      const s = saved.find(o => o.id === b.id);
+      b.x = s.x; b.z = s.z; b.onTable = s.onTable;
+    }
+    placeMeshes(scene3d.ballMeshes);
+  }
+}
+
+testCase('彩球重摆：本点空就回本点，被占就沿台长让开一个球径', () => {
+  withTable(null, () => {
+    for (const b of tableBalls) b.onTable = false;
+    const black = tableBalls.find(b => b.id === 'black');
+
+    const p0 = respotPosition('black', black.id);
+    near(p0.x, SPOTS.black.x, 1e-9, '本点空时应回本点 x');
+    near(p0.z, SPOTS.black.z, 1e-9, '本点空时应回本点 z');
+
+    // 本点被其他球占住
+    const red = tableBalls.find(b => b.id === 'red-0');
+    red.x = SPOTS.black.x; red.z = SPOTS.black.z; red.onTable = true;
+    const p1 = respotPosition('black', black.id);
+
+    ok(p1.x > SPOTS.black.x, '黑球点被占时应朝黑球端让位');
+    near(p1.z, SPOTS.black.z, 1e-9, '让位应沿台长方向，不改 z');
+    ok(Math.hypot(p1.x - red.x, p1.z - red.z) >= T.ballDiameter - 1e-9, '新位置不能和被占的球重叠');
+    ok(p1.x + BALL_R <= HALF_L + 1e-9, '新位置不能越出台面');
+  });
+});
+
+testCase('打进的彩球会被摆回台面（练习闭环的前提）', () => {
+  const savedFrame = cloneFrame(practice.frame);
+  withTable(null, () => {
+    for (const b of tableBalls) b.onTable = false;
+    practice.frame.pendingRespot = ['black'];
+    const black = tableBalls.find(b => b.id === 'black');
+    black.onTable = false;
+
+    respotPendingColours();
+
+    eq(black.onTable, true, '黑球应回到台面');
+    near(black.x, SPOTS.black.x, 1e-9, '应回到黑球点');
+    eq(practice.frame.pendingRespot.length, 0, '待重摆清单应清空');
+  });
+  practice.frame = savedFrame;
+});
+
 /* ── 物理内核：只断言行为，不断言摩擦系数的具体数值 ── */
 
 /** 用简写摆位造一张测试台 */
@@ -2854,6 +2924,7 @@ const tableBalls = LAYOUT.map(b => ({ ...b }));
 const play = { active: false, t: 0, result: null, last: null };
 
 function placeMeshes(ballMeshes) {
+  if (!ballMeshes) return;                 // 自测环境里没有渲染层，直接跳过
   for (const b of tableBalls) {
     const mesh = ballMeshes.get(b.id);
     if (!mesh) continue;
@@ -2886,6 +2957,7 @@ function shotFromAim(power) {
 
 function startShot(shot) {
   if (play.active) return null;
+  snapshotPractice();                 // 撤销快照（练习模式）
   const s = shot || shotFromAim(0);
   aim.power = CLAMP(s.power || 0, 0, 1);
   const result = simulateShot(tableBalls, s);
@@ -2908,6 +2980,7 @@ function settleTable(ballMeshes) {
   play.active = false;
   play.result = null;
   placeMeshes(ballMeshes);
+  onShotSettled(res);                 // 交给会话层结算（物理 → 裁判）
 }
 
 function updatePlayback(dtMs, ballMeshes) {
@@ -2938,7 +3011,142 @@ function updatePlayback(dtMs, ballMeshes) {
   if (play.t >= res.durationMs) settleTable(ballMeshes);
 }
 
-/* ════════════════ 09 · 启动 ════════════════ */
+/* ════════════════ 09 · 练习会话 ════════════════
+   把物理与裁判接起来：出一杆 → 物理算完 → 回放完 → 裁判结算 → 更新单杆。
+   练习模式只有一个真人（第二位是只记账的幽灵）：失误或犯规就结杆、重开、刷新最佳。
+
+   撤销（Backspace）只在练习模式生效：回到上一杆前的球位与分数。 */
+
+/* 场景对象登记处：会话层需要拿它来复位球位 */
+const scene3d = { ballMeshes: null, cueGroup: null, aimLines: null };
+
+const practice = {
+  active: true,                                  // 目前只有练习模式（热座在票 8）
+  frame: newFrame(),
+  best: store.get('bestBreak', 0),
+  snapshot: null,                                // 上一杆前的球位与 frame
+  shots: 0,
+};
+
+/** 这颗位置能不能放（不与其他球重叠） */
+function spotFree(x, z, ignoreId) {
+  const D = T.ballDiameter;
+  return tableBalls.every(b => (
+    b.id === ignoreId || b.onTable === false
+      ? true
+      : Math.hypot(b.x - x, b.z - z) >= D - 1e-9
+  ));
+}
+
+/** 彩球该摆回哪。
+    本票只做前两档：本点 → 沿 +x（朝黑球端）找最近空位。
+    官方完整规则（本点 → 最高分空点 → 该点同侧最近空位）与三种情形的用例归票 6。 */
+function respotPosition(kind, ignoreId) {
+  const spot = SPOTS[kind];
+  if (!spot) return null;
+  if (spotFree(spot.x, spot.z, ignoreId)) return { x: spot.x, z: spot.z };
+
+  const maxX = HALF_L - BALL_R;
+  for (let d = T.ballDiameter; spot.x + d <= maxX; d += 5) {
+    if (spotFree(spot.x + d, spot.z, ignoreId)) return { x: spot.x + d, z: spot.z };
+  }
+  for (let d = T.ballDiameter; spot.x - d >= -maxX; d += 5) {
+    if (spotFree(spot.x - d, spot.z, ignoreId)) return { x: spot.x - d, z: spot.z };
+  }
+  return { x: spot.x, z: spot.z };
+}
+
+/** 把裁判标为“待重摆”的彩球真的摆回台面 */
+function respotPendingColours() {
+  const pending = practice.frame.pendingRespot;
+  if (!pending.length) return;
+  for (const kind of pending) {
+    const ball = tableBalls.find(b => b.id === kind);
+    if (!ball) continue;
+    const p = respotPosition(kind, ball.id);
+    ball.x = p.x;
+    ball.z = p.z;
+    ball.onTable = true;
+  }
+  practice.frame.pendingRespot = [];
+}
+
+/** 一杆开始前存快照（撤销用） */
+function snapshotPractice() {
+  if (!practice.active) return;
+  practice.snapshot = {
+    balls: tableBalls.map(b => ({ id: b.id, x: b.x, z: b.z, onTable: b.onTable !== false })),
+    frame: cloneFrame(practice.frame),
+  };
+}
+
+/** Backspace：回到上一杆前。只在练习模式生效。 */
+function undoPractice() {
+  if (!practice.active || play.active || !practice.snapshot) return false;
+  const snap = practice.snapshot;
+  for (const b of tableBalls) {
+    const saved = snap.balls.find(o => o.id === b.id);
+    if (!saved) continue;
+    b.x = saved.x;
+    b.z = saved.z;
+    b.onTable = saved.onTable;
+  }
+  practice.frame = cloneFrame(snap.frame);
+  practice.snapshot = null;
+  placeMeshes(scene3d.ballMeshes);
+  refreshScore();
+  return true;
+}
+
+/** 重开：摆回 22 颗球，重置分数（快照保留，还能撤销到上一杆前） */
+function restartPractice() {
+  resetTable(scene3d.ballMeshes);
+  practice.frame = newFrame();
+  refreshScore();
+}
+
+/** 回放结束后的结算：接上裁判 */
+function onShotSettled(res) {
+  if (!practice.active || !res) return;
+
+  const breakBefore = practice.frame.players[0].break;
+  const { frame, events } = applyShotResult(practice.frame, res);
+  practice.frame = frame;
+  practice.shots++;
+
+  respotPendingColours();
+  placeMeshes(scene3d.ballMeshes);
+
+  // 换手或局终 = 这一杆结束了
+  if (frame.turn !== 0 || frame.over) {
+    if (breakBefore > practice.best) {
+      practice.best = breakBefore;
+      store.set('bestBreak', practice.best);
+    }
+    const foul = events.find(e => e.type === 'foul');
+    if (foul) toast(`犯规：${foul.reason} · 罚 ${foul.points}`);
+    else if (breakBefore > 0) toast(`单杆 ${breakBefore} 分 · 重开`);
+    else toast('这一杆没进 · 重开');
+    restartPractice();
+  }
+  refreshScore();
+}
+
+/** 计分条：单杆 / 最佳 / 剩余红球 */
+function refreshScore() {
+  const bv = document.getElementById('breakval');
+  const bestv = document.getElementById('bestval');
+  const rv = document.getElementById('redsval');
+  if (bv) bv.textContent = String(practice.frame.players[0].break);
+  if (bestv) bestv.textContent = String(practice.best);
+  if (rv) {
+    rv.textContent = practice.frame.phase === 'colours'
+      ? `清彩 · ${onLabel(practice.frame)}`
+      : `红球 ${practice.frame.redsLeft}`;
+  }
+}
+
+/* ════════════════ 10 · 启动 ════════════════ */
 
 function renderTestReport() {
   const host = document.getElementById('tests');
@@ -2993,6 +3201,10 @@ function boot() {
 
   const camera = new THREE.PerspectiveCamera(CAM.fov, window.innerWidth / window.innerHeight, CAM.near, 60);
   const { scene, ballMeshes, cueGroup, aimLines } = buildScene(renderer);
+  scene3d.ballMeshes = ballMeshes;
+  scene3d.cueGroup = cueGroup;
+  scene3d.aimLines = aimLines;
+  refreshScore();
 
   const cueBallOf = () => tableBalls.find(b => b.id === 'cue') || { x: 0, z: 0 };
   placeCamera(camera, cueBallOf());
@@ -3044,8 +3256,13 @@ function boot() {
       toast(onCue ? '环绕中心：母球' : '环绕中心：台面');
       return;
     }
+    if (e.key === 'Backspace') {
+      e.preventDefault();                    // 不然会退回到上一个页面
+      if (undoPractice()) toast('已撤销上一杆');
+      return;
+    }
     if (e.key === 'r' || e.key === 'R') {
-      resetTable(ballMeshes);
+      if (!play.active) { restartPractice(); toast('重开'); }
       return;
     }
     held.add(e.code);
@@ -3083,8 +3300,10 @@ function boot() {
     T, SPOTS, POCKETS, LAYOUT, initialLayout, redRack, railInnerContour,
     PHYS, simulateShot,
     newFrame, applyShotResult, ballKind, isOn, onLabel, BALL_VALUE, COLOUR_ORDER, MIN_FOUL,
+    practice, respotPosition, respotPendingColours, undoPractice, restartPractice, onShotSettled, refreshScore, scene3d,
+    snapshotPractice, spotFree, withTable,
     scene, camera, orbit, renderer, ballMeshes, cueGroup,
-    tableBalls, play, startShot, resetTable,
+    tableBalls, play, startShot, resetTable, updatePlayback, settleTable,
     CAM, aim, view, aimPose, overheadPose, currentPose, toggleView,
     orbit, PRESETS, applyPreset, detachToOrbit, retargetOrbit, toggleOrbitFocus, returnToFollow,
     CUE, PULL, AIM, powerFromPull, applyAimDelta, charge, held, poseCue, shotFromAim,

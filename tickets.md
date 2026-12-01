@@ -93,11 +93,11 @@ Work the **frontier**: any ticket whose blockers are all done. For a purely line
 
 **Blocked by:** 3. 杆与塞：出杆机制; 4. 裁判骨架：applyShotResult
 
-- [ ] 物理与裁判被接起来：出杆 → 物理跑完 → 裁判结算 → 分数与单杆更新
-- [ ] 一杆失误或犯规后，本杆结束，自动重开一局练习
-- [ ] 最佳单杆保存在 localStorage，关掉页面再打开仍在
-- [ ] Backspace 撤销上一杆，同时恢复球位、分数与单杆
-- [ ] 撤销只在练习模式生效
+- [x] 物理与裁判被接起来：出杆 → 物理跑完 → 裁判结算 → 分数与单杆更新
+- [x] 一杆失误或犯规后，本杆结束，自动重开一局练习
+- [x] 最佳单杆保存在 localStorage，关掉页面再打开仍在
+- [x] Backspace 撤销上一杆，同时恢复球位、分数与单杆
+- [x] 撤销只在练习模式生效
 
 ## 6. 回点、让位与清彩
 
