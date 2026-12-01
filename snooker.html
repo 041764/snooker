@@ -684,7 +684,217 @@ function simulateShot(layout, shot) {
   };
 }
 
-/* ════════════════ 03 · 页面内测试套件 ════════════════
+/* ════════════════ 03 · 斯诺克裁判 ════════════════
+   纯逻辑：不碰物理、不碰渲染、不读全局状态。
+   唯一入口 applyShotResult(frame, shotResult) —— 输入是“这一杆发生了什么”，
+   输出新 frame 与事件列表。物理层不知道球是怎么滚的，裁判也不知道球是怎么飞的。
+
+   本票只做红球阶段 + 犯规 + 手中球标记：
+   · 彩球到底摆回哪个点 → 票 6
+   · 自由球 / 贴球       → 票 7
+   · Miss / 热座对局      → 票 8 */
+
+const BALL_VALUE = Object.freeze({
+  cue: 0, red: 1, yellow: 2, green: 3, brown: 4, blue: 5, pink: 6, black: 7,
+});
+
+/** 清彩阶段的顺序 */
+const COLOUR_ORDER = Object.freeze(['yellow', 'green', 'brown', 'blue', 'pink', 'black']);
+
+/** 罚分下限：再轻的犯规也是 4 分 */
+const MIN_FOUL = 4;
+
+const KIND_LABEL = Object.freeze({
+  cue: '母球', red: '红球', yellow: '黄球', green: '绿球', brown: '棕球',
+  blue: '蓝球', pink: '粉球', black: '黑球',
+});
+
+/** 球 id → 种类：'cue' | 'red' | 'yellow'…'black'。认不出返回 null。 */
+function ballKind(id) {
+  if (!id) return null;
+  if (id === 'cue') return 'cue';
+  if (id === 'red' || String(id).startsWith('red-')) return 'red';
+  return KIND_LABEL[id] ? id : null;
+}
+
+const labelOf = id => KIND_LABEL[ballKind(id)] || String(id);
+const valueOf = id => BALL_VALUE[ballKind(id)] || 0;
+
+/** 新的一局 */
+function newFrame(opts) {
+  const o = opts || {};
+  return {
+    players: [
+      { name: o.a || '甲', score: 0, break: 0 },
+      { name: o.b || '乙', score: 0, break: 0 },
+    ],
+    turn: 0,
+    phase: 'reds',                                  // 'reds' | 'colours' | 'over'
+    ballOn: 'red',                                  // 'red' | 'colour' | 'yellow'…'black'
+    redsLeft: o.redsLeft == null ? 15 : o.redsLeft,
+    coloursOn: COLOUR_ORDER.slice(),
+    pendingRespot: [],                              // 需要摆回点位的彩球（位置归票 6）
+    handInHand: false,                              // 下一杆从 D 区手中球开始
+    freeBall: false,                                // 票 7
+    over: false,
+    winner: null,
+  };
+}
+
+function cloneFrame(f) {
+  return {
+    ...f,
+    players: f.players.map(p => ({ ...p })),
+    coloursOn: f.coloursOn.slice(),
+    pendingRespot: f.pendingRespot.slice(),
+  };
+}
+
+/** 该球当前是否“目标球” */
+function isOn(f, id) {
+  const k = ballKind(id);
+  if (!k || k === 'cue') return false;
+  if (f.ballOn === 'red') return k === 'red';
+  if (f.ballOn === 'colour') return k !== 'red';    // 红球阶段打完红后的任意彩球
+  return k === f.ballOn;
+}
+
+function onLabel(f) {
+  if (f.ballOn === 'red') return '红球';
+  if (f.ballOn === 'colour') return '任意彩球';
+  return KIND_LABEL[f.ballOn] || String(f.ballOn);
+}
+
+const lowestColourOn = f => COLOUR_ORDER.find(c => f.coloursOn.includes(c)) || null;
+
+/** 换手后重设目标球。红球阶段打完（redsLeft 归零）时进入清彩。 */
+function resetBallOn(f) {
+  if (f.redsLeft > 0) {
+    f.phase = 'reds';
+    f.ballOn = 'red';
+    return;
+  }
+  if (f.phase !== 'colours') {
+    f.phase = 'colours';
+    f.coloursOn = COLOUR_ORDER.slice();             // 红球阶段打进的彩球都摆回了
+  }
+  f.ballOn = lowestColourOn(f);
+}
+
+/** 罚分基数：目标的球的分值（不包含 4 分下限，由调用方取 max） */
+function onValueForFoul(f, first) {
+  if (f.ballOn === 'red') return BALL_VALUE.red;
+  if (f.ballOn === 'colour') {
+    const k = ballKind(first);
+    return k && k !== 'red' && k !== 'cue' ? BALL_VALUE[k] : 0;
+  }
+  return BALL_VALUE[f.ballOn] || 0;
+}
+
+/* ── 裁判唯一入口 ──
+   frame: 旧状态（不会被修改）
+   res:   物理层产出的 shotResult（见 SPEC 的“核心接缝”） */
+function applyShotResult(frame, res) {
+  const f = cloneFrame(frame);
+  const events = [];
+  const from = f.turn;
+  const me = f.players[f.turn];
+  const you = f.players[1 - f.turn];
+
+  const r = res || {};
+  const first = r.firstContact || null;
+  const potted = (r.potted || []).slice();
+  const cuePotted = potted.includes('cue');
+  const balls = potted.filter(id => id !== 'cue');
+  const offTable = (r.offTable || []).slice();
+
+  f.handInHand = false;                             // 手中球只管一杆，先清掉
+
+  /* ── 1. 判犯规 ── */
+  let reason = null;
+  let penalty = 0;
+
+  if (cuePotted) reason = '母球落袋';
+  else if (offTable.length) reason = `${labelOf(offTable[0])}掉出台面`;
+  else if (!first) reason = '空杆：没碰到任何球';
+  else if (!isOn(f, first)) reason = `先碰到${labelOf(first)}（目标是${onLabel(f)}）`;
+  else {
+    const bad = balls.find(id => !isOn(f, id));
+    if (bad) reason = `打进${labelOf(bad)}（目标是${onLabel(f)}）`;
+  }
+
+  if (reason) {
+    penalty = Math.max(MIN_FOUL, onValueForFoul(f, first));
+    if (first && !isOn(f, first)) penalty = Math.max(penalty, valueOf(first));
+    for (const id of balls) if (!isOn(f, id)) penalty = Math.max(penalty, valueOf(id));
+    for (const id of offTable) penalty = Math.max(penalty, valueOf(id));
+
+    you.score += penalty;
+    me.break = 0;
+    f.turn = 1 - f.turn;
+    f.handInHand = cuePotted;
+
+    // 犯规那杆打进的球不得分：红球留在袋里，彩球摆回
+    for (const id of balls) {
+      const k = ballKind(id);
+      if (k === 'red') f.redsLeft = Math.max(0, f.redsLeft - 1);
+      else if (!f.pendingRespot.includes(k)) { f.pendingRespot.push(k); events.push({ type: 'respot', ballId: k }); }
+    }
+
+    events.unshift({ type: 'foul', by: from, player: f.turn, points: penalty, reason });
+    events.push({ type: 'turn', player: f.turn });
+    if (f.handInHand) events.push({ type: 'handInHand', player: f.turn });
+    resetBallOn(f);
+    return { frame: f, events };
+  }
+
+  /* ── 2. 不犯规，但没打进任何球 ── */
+  if (balls.length === 0) {
+    me.break = 0;
+    f.turn = 1 - f.turn;
+    events.push({ type: 'turn', player: f.turn });
+    resetBallOn(f);
+    return { frame: f, events };
+  }
+
+  /* ── 3. 合法进球 ── */
+  const scored = balls.reduce((sum, id) => sum + valueOf(id), 0);
+  me.score += scored;
+  me.break += scored;
+  events.push({ type: 'pot', player: from, potted: balls.slice(), points: scored });
+
+  const redsPotted = balls.filter(id => ballKind(id) === 'red').length;
+  const coloursPotted = balls.filter(id => ballKind(id) !== 'red');
+
+  if (f.ballOn === 'red') {
+    f.redsLeft = Math.max(0, f.redsLeft - redsPotted);
+    f.ballOn = 'colour';                           // 下一杆打任意彩球
+  } else if (f.ballOn === 'colour') {
+    for (const id of coloursPotted) {               // 彩球摆回（位置归票 6）
+      const k = ballKind(id);
+      if (!f.pendingRespot.includes(k)) f.pendingRespot.push(k);
+      events.push({ type: 'respot', ballId: k });
+    }
+    if (f.redsLeft > 0) f.ballOn = 'red';
+    else { resetBallOn(f); }                       // 最后一颗红后面那颗彩球 → 进清彩
+  } else {
+    for (const id of coloursPotted) {               // 清彩阶段打进的球不再摆回
+      const k = ballKind(id);
+      f.coloursOn = f.coloursOn.filter(c => c !== k);
+    }
+    f.ballOn = lowestColourOn(f);
+    if (!f.ballOn) {
+      f.phase = 'over';
+      f.over = true;
+      f.winner = from;
+      events.push({ type: 'frameOver', winner: from });
+    }
+  }
+
+  return { frame: f, events };
+}
+
+/* ════════════════ 04 · 页面内测试套件 ════════════════
    没有构建链，所以没有测试框架。这是本项目唯一的自动化验证入口：
    `?test` 跑完全部用例，逐个打印 PASS / FAIL。 */
 
@@ -1192,6 +1402,124 @@ testCase('打在中袋牙口上会晍出来，而不是被吸进', () => {
   ok(p.z < HALF_W - 100, `球应该被牙口弹回台面，实际 z=${p.z.toFixed(0)}`);
 });
 
+/* ── 斯诺克裁判：手写 shotResult 就能穷举规则，不需要物理也不需要 WebGL ── */
+
+/** 手写一个击球事件对象（SPEC 的“核心接缝”） */
+function shotOf(o) {
+  return {
+    shot: {},
+    firstContact: o.first == null ? null : o.first,
+    cushionContacts: [],
+    potted: o.potted || [],
+    offTable: o.offTable || [],
+    finalPositions: {},
+    durationMs: 0,
+  };
+}
+
+const afterShot = (frame, o) => applyShotResult(frame, shotOf(o)).frame;
+
+testCase('红球阶段打进红球：加 1 分，同一人继续，目标改成彩球', () => {
+  const { frame, events } = applyShotResult(newFrame(), shotOf({ first: 'red-3', potted: ['red-3'] }));
+  eq(frame.players[0].score, 1, '得分');
+  eq(frame.players[0].break, 1, '单杆');
+  eq(frame.players[1].score, 0, '对手不该得分');
+  eq(frame.turn, 0, '同一人继续');
+  eq(frame.ballOn, 'colour', '下一杆打任意彩球');
+  eq(frame.redsLeft, 14, '剩余红球数');
+  ok(events.some(e => e.type === 'pot' && e.points === 1), '应有得分事件');
+});
+
+testCase('红球后打进彩球：按球种加分，并标记为待重摆', () => {
+  const f1 = afterShot(newFrame(), { first: 'red-0', potted: ['red-0'] });
+  const { frame, events } = applyShotResult(f1, shotOf({ first: 'black', potted: ['black'] }));
+  eq(frame.players[0].score, 1 + 7, '红 1 + 黑 7');
+  eq(frame.players[0].break, 8, '单杆');
+  eq(frame.turn, 0, '继续打');
+  eq(frame.ballOn, 'red', '回到红球');
+  ok(frame.pendingRespot.includes('black'), '黑球应标记为待重摆');
+  ok(events.some(e => e.type === 'respot' && e.ballId === 'black'), '应有重摆事件');
+});
+
+testCase('一杆打进多颗红球：每颗 1 分，继续', () => {
+  const { frame } = applyShotResult(newFrame(), shotOf({
+    first: 'red-0', potted: ['red-0', 'red-1', 'red-2'],
+  }));
+  eq(frame.players[0].score, 3, '三颗红球三分');
+  eq(frame.redsLeft, 12, '剩余红球');
+  eq(frame.turn, 0, '继续');
+  eq(frame.ballOn, 'colour', '下一杆打彩球');
+});
+
+testCase('空杆：罚 4 分、换手', () => {
+  const { frame, events } = applyShotResult(newFrame(), shotOf({ first: null }));
+  eq(frame.players[1].score, 4, '对手得 4 分');
+  eq(frame.players[0].score, 0, '斯诺克是给对手加分，不是扣自己');
+  eq(frame.turn, 1, '换手');
+  eq(frame.ballOn, 'red', '新上手一方仍是红球');
+  ok(events.some(e => e.type === 'foul' && e.points === 4), '应有犯规事件');
+});
+
+testCase('先碰到非目标球：按涉及球最高分罚 4/5/6/7', () => {
+  const cases = [
+    ['yellow', 4, '黄球 2 分，但罚分下限是 4'],
+    ['brown', 4, '棕球 4 分'],
+    ['blue', 5, '蓝球 5 分'],
+    ['pink', 6, '粉球 6 分'],
+    ['black', 7, '黑球 7 分'],
+  ];
+  for (const [first, expect, why] of cases) {
+    const { frame } = applyShotResult(newFrame(), shotOf({ first }));
+    eq(frame.players[1].score, expect, `红球阶段先碰${labelOf(first)}（${why}）`);
+    eq(frame.turn, 1, `先碰${labelOf(first)}应换手`);
+  }
+});
+
+testCase('母球落袋：罚分、换手、下一杆手中球', () => {
+  const { frame, events } = applyShotResult(newFrame(), shotOf({ first: 'red-0', potted: ['red-0', 'cue'] }));
+  eq(frame.players[1].score, 4, '罚 4 分');
+  eq(frame.players[0].score, 0, '犯规那杆打进的球不计分');
+  eq(frame.turn, 1, '换手');
+  eq(frame.handInHand, true, '下一杆手中球');
+  eq(frame.redsLeft, 14, '但红球确实离台了');
+  ok(events.some(e => e.type === 'handInHand'), '应有手中球事件');
+});
+
+testCase('罚分上下限：目标球分值与 4 分取大', () => {
+  const clearing = (ballOn, coloursOn) => ({
+    ...newFrame(), redsLeft: 0, phase: 'colours', ballOn, coloursOn: coloursOn || COLOUR_ORDER.slice(),
+  });
+
+  // 目标黄球（2 分），先碰黑球（7 分）→ 7
+  eq(applyShotResult(clearing('yellow'), shotOf({ first: 'black' })).frame.players[1].score, 7,
+    '目标黄球却先碰黑球 → 7 分');
+
+  // 目标黑球（7 分），空杆 → 7（不是 4）
+  eq(applyShotResult(clearing('black', ['black']), shotOf({ first: null })).frame.players[1].score, 7,
+    '目标黑球空杆 → 7 分');
+
+  // 目标黄球（2 分），空杆 → 4（下限）
+  eq(applyShotResult(clearing('yellow'), shotOf({ first: null })).frame.players[1].score, 4,
+    '目标黄球空杆 → 4 分');
+});
+
+testCase('打进非目标球也算犯规（红球阶段混进红球）', () => {
+  const f1 = afterShot(newFrame(), { first: 'red-0', potted: ['red-0'] });
+  const { frame } = applyShotResult(f1, shotOf({ first: 'black', potted: ['black', 'red-1'] }));
+  eq(frame.turn, 1, '应换手');
+  eq(frame.players[0].score, 1, '犯规那杆不得分（前面那颗红的 1 分还在）');
+  eq(frame.players[1].score, 7, '罚分取涉及球最高分（黑球 7）');
+  ok(frame.pendingRespot.includes('black'), '彩球仍要摆回');
+  eq(frame.redsLeft, 13, '混进去的红球也离台了');
+});
+
+testCase('applyShotResult 不改动传入的 frame', () => {
+  const f0 = newFrame();
+  const before = JSON.stringify(f0);
+  applyShotResult(f0, shotOf({ first: 'red-0', potted: ['red-0', 'cue'] }));
+  eq(JSON.stringify(f0), before, '原 frame 被就地修改了');
+});
+
 /* ── 物理内核：只断言行为，不断言摩擦系数的具体数值 ── */
 
 /** 用简写摆位造一张测试台 */
@@ -1349,7 +1677,7 @@ testCase('球进袋后从台面移除，轨迹就此冻住', () => {
   }
 });
 
-/* ════════════════ 04 · 程序化贴图（无外链资源） ════════════════ */
+/* ════════════════ 05 · 程序化贴图（无外链资源） ════════════════ */
 
 function canvas2d(w, h) {
   const c = document.createElement('canvas');
@@ -1507,7 +1835,7 @@ function makeEnvTexture() {
   return tex;
 }
 
-/* ════════════════ 05 · 场景装配 ════════════════ */
+/* ════════════════ 06 · 场景装配 ════════════════ */
 
 const U = 0.001;                       // 毫米 → 米（渲染层唯一的单位换算）
 const m = mm => mm * 0.001;
@@ -1816,7 +2144,7 @@ function buildScene(renderer) {
   return { scene, ballMeshes, cueGroup, aimLines };
 }
 
-/* ════════════════ 06 · 瞄准状态与相机 ════════════════
+/* ════════════════ 07 · 瞄准状态与相机 ════════════════
    两个机位：`aim`（默认，真实趴姿）与 `overhead`（空格切过去的全台俯视）。
    两个机位的位置都算成**纯函数**，所以眼高、后退距离、是否穿台面都能在 `?test` 里断言，
    而不是只能靠眼睛看。毫米制，与物理层同源。 */
@@ -2518,7 +2846,7 @@ function toggleView(camera, cueBallOf) {
   placeCamera(camera, cueBallOf());
 }
 
-/* ════════════════ 07 · 出杆（临时输入）与轨迹回放 ════════════════
+/* ════════════════ 08 · 出杆（临时输入）与轨迹回放 ════════════════
    第 2 票只上「点一下把母球推出去」。第 3 票会把它换成杆后视角 + 后拉蓄力。
    台面真实状态在这里（毫米），渲染层每帧画的是算好的轨迹。 */
 
@@ -2610,7 +2938,7 @@ function updatePlayback(dtMs, ballMeshes) {
   if (play.t >= res.durationMs) settleTable(ballMeshes);
 }
 
-/* ════════════════ 08 · 启动 ════════════════ */
+/* ════════════════ 09 · 启动 ════════════════ */
 
 function renderTestReport() {
   const host = document.getElementById('tests');
@@ -2754,6 +3082,7 @@ function boot() {
   window.snooker = {
     T, SPOTS, POCKETS, LAYOUT, initialLayout, redRack, railInnerContour,
     PHYS, simulateShot,
+    newFrame, applyShotResult, ballKind, isOn, onLabel, BALL_VALUE, COLOUR_ORDER, MIN_FOUL,
     scene, camera, orbit, renderer, ballMeshes, cueGroup,
     tableBalls, play, startShot, resetTable,
     CAM, aim, view, aimPose, overheadPose, currentPose, toggleView,
