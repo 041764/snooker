@@ -98,6 +98,29 @@
     opacity: 0; pointer-events: none; transition: opacity .18s ease; z-index: 4;
   }
   #toast.show { opacity: 1; }
+
+  /* 局末记分卡 */
+  #scorecard {
+    position: fixed; inset: 0; display: none; place-content: center; z-index: 8;
+    background: rgba(4,6,10,.72); backdrop-filter: blur(3px);
+  }
+  #scorecard.show { display: grid; }
+  #scorecard .panel {
+    min-width: 320px; padding: 24px 28px; border-radius: 12px;
+    background: #0d1319; border: 1px solid #26313c; box-shadow: 0 24px 60px rgba(0,0,0,.6);
+  }
+  #scorecard h2 {
+    margin: 0 0 4px; font-size: 15px; letter-spacing: .16em; color: #8ea3b4; font-weight: 600;
+  }
+  #scorecard .sub { margin: 0 0 18px; font-size: 12px; color: #5b6b78; }
+  #scorecard .row {
+    display: flex; align-items: baseline; gap: 12px; padding: 8px 0;
+    border-top: 1px solid #161e26; font-size: 13px; color: #b6c6d4;
+  }
+  #scorecard .row .name { flex: 1; }
+  #scorecard .row .score { font-size: 22px; font-variant-numeric: tabular-nums; color: #e6eef6; }
+  #scorecard .row.win .name::after { content: '  胜'; color: #7bd8ff; font-size: 11px; }
+  #scorecard .hint { margin: 18px 0 0; font-size: 11.5px; color: #4f5f6c; letter-spacing: .06em; }
   #boot {
     position: fixed; inset: 0; display: grid; place-content: center; gap: 12px; text-align: center;
     background: #04060a; font-size: 13px; letter-spacing: .18em; color: #5d6c78;
@@ -162,6 +185,14 @@
 </div>
 <div id="crosshair"></div>
 <div id="toast"></div>
+<div id="scorecard">
+  <div class="panel">
+    <h2 id="sc-title">本局结束</h2>
+    <p class="sub" id="sc-sub"></p>
+    <div id="sc-rows"></div>
+    <p class="hint">按任意键或点击继续</p>
+  </div>
+</div>
 <section id="tests"></section>
 
 <script type="module">
@@ -716,6 +747,9 @@ const BALL_VALUE = Object.freeze({
 
 /** 清彩阶段的顺序 */
 const COLOUR_ORDER = Object.freeze(['yellow', 'green', 'brown', 'blue', 'pink', 'black']);
+
+/** 让位时“找最高分空点位”的顺序（分从高到低） */
+const SPOT_PRIORITY = Object.freeze(['black', 'pink', 'blue', 'brown', 'green', 'yellow']);
 
 /** 罚分下限：再轻的犯规也是 4 分 */
 const MIN_FOUL = 4;
@@ -1552,24 +1586,62 @@ function withTable(mutate, run) {
   }
 }
 
-testCase('彩球重摆：本点空就回本点，被占就沿台长让开一个球径', () => {
+testCase('让位①：本点空 → 回本点', () => {
+  withTable(null, () => {
+    for (const b of tableBalls) b.onTable = false;
+    const black = tableBalls.find(b => b.id === 'black');
+    const p = respotPosition('black', black.id);
+    near(p.x, SPOTS.black.x, 1e-9, '本点空时应回本点 x');
+    near(p.z, SPOTS.black.z, 1e-9, '本点空时应回本点 z');
+  });
+});
+
+testCase('让位②：本点被占 → 让到分值最高的空点位', () => {
+  withTable(null, () => {
+    for (const b of tableBalls) b.onTable = false;
+    const red = tableBalls.find(b => b.id === 'red-0');
+    const pink = tableBalls.find(b => b.id === 'pink');
+
+    // 粉球点被红球占住，黑球点空 → 粉球应该去黑球点
+    red.x = SPOTS.pink.x; red.z = SPOTS.pink.z; red.onTable = true;
+    const p = respotPosition('pink', pink.id);
+    near(p.x, SPOTS.black.x, 1e-9, '粉球点被占应让到最高分空点（黑球点）x');
+    near(p.z, SPOTS.black.z, 1e-9, '粉球点被占应让到最高分空点（黑球点）z');
+
+    // 再把黑球点也占住、蓝球点也占住 → 优先级走到粉球点
+    const red1 = tableBalls.find(b => b.id === 'red-1');
+    red1.x = SPOTS.black.x; red1.z = SPOTS.black.z; red1.onTable = true;
+    red.x = SPOTS.blue.x; red.z = SPOTS.blue.z;      // 蓝球点被占
+    const blue = tableBalls.find(b => b.id === 'blue');
+    const p2 = respotPosition('blue', blue.id);
+    near(p2.x, SPOTS.pink.x, 1e-9, '蓝点被占、黑点也被占 → 应该去粉球点 x');
+    near(p2.z, SPOTS.pink.z, 1e-9, '蓝点被占、黑点也被占 → 应该去粉球点 z');
+  });
+});
+
+testCase('让位③：所有点位都被占 → 沿本点朝顶库方向找最近空位', () => {
   withTable(null, () => {
     for (const b of tableBalls) b.onTable = false;
     const black = tableBalls.find(b => b.id === 'black');
 
-    const p0 = respotPosition('black', black.id);
-    near(p0.x, SPOTS.black.x, 1e-9, '本点空时应回本点 x');
-    near(p0.z, SPOTS.black.z, 1e-9, '本点空时应回本点 z');
+    // 六个点位全部堆上红球（包括黑球自己的点）
+    let i = 0;
+    for (const c of COLOUR_ORDER) {
+      const id = 'red-' + (i++);                    // 先算 id：谓词会被调用多次，不能在里面自增
+      const red = tableBalls.find(b => b.id === id);
+      red.x = SPOTS[c].x; red.z = SPOTS[c].z; red.onTable = true;
+    }
 
-    // 本点被其他球占住
-    const red = tableBalls.find(b => b.id === 'red-0');
-    red.x = SPOTS.black.x; red.z = SPOTS.black.z; red.onTable = true;
-    const p1 = respotPosition('black', black.id);
+    const p = respotPosition('black', black.id);
+    ok(p.x > SPOTS.black.x, '点位全被占时应朝顶库（+x）方向让位');
+    near(p.z, SPOTS.black.z, 1e-9, '应保持在自己的横向线上');
+    ok(p.x + BALL_R <= HALF_L + 1e-9, '新位置不能越出台面');
+    ok(p.x - SPOTS.black.x <= T.ballDiameter + 1, '应该尽量靠近本点，不能随便飘');
 
-    ok(p1.x > SPOTS.black.x, '黑球点被占时应朝黑球端让位');
-    near(p1.z, SPOTS.black.z, 1e-9, '让位应沿台长方向，不改 z');
-    ok(Math.hypot(p1.x - red.x, p1.z - red.z) >= T.ballDiameter - 1e-9, '新位置不能和被占的球重叠');
-    ok(p1.x + BALL_R <= HALF_L + 1e-9, '新位置不能越出台面');
+    for (const b of tableBalls) {
+      if (b.id === black.id || b.onTable === false) continue;
+      ok(Math.hypot(b.x - p.x, b.z - p.z) >= T.ballDiameter - 1e-9, `${b.id} 与新位置重叠`);
+    }
   });
 });
 
@@ -3038,22 +3110,31 @@ function spotFree(x, z, ignoreId) {
   ));
 }
 
-/** 彩球该摆回哪。
-    本票只做前两档：本点 → 沿 +x（朝黑球端）找最近空位。
-    官方完整规则（本点 → 最高分空点 → 该点同侧最近空位）与三种情形的用例归票 6。 */
+/** 彩球该摆回哪 —— 官方三段式：
+    ① 自己的点位（空的话）
+    ② 分值最高的空点位（黑 → 粉 → 蓝 → 棕 → 绿 → 黄）
+    ③ 自己点位与**顶库**（+x，黑球那一端）连线上的最近空位，一路貼库也要放
+    这是票 6 的内容；票 5 只做了前三档里最浅的两档。 */
 function respotPosition(kind, ignoreId) {
-  const spot = SPOTS[kind];
-  if (!spot) return null;
-  if (spotFree(spot.x, spot.z, ignoreId)) return { x: spot.x, z: spot.z };
+  const own = SPOTS[kind];
+  if (!own) return null;
 
+  // ① 自己的点位
+  if (spotFree(own.x, own.z, ignoreId)) return { x: own.x, z: own.z };
+
+  // ② 最高分空点位（自己那个已经被占，跳过）
+  for (const other of SPOT_PRIORITY) {
+    if (other === kind) continue;
+    const s = SPOTS[other];
+    if (spotFree(s.x, s.z, ignoreId)) return { x: s.x, z: s.z };
+  }
+
+  // ③ 从自己的点向顶库方向逐毫米找最近空位
   const maxX = HALF_L - BALL_R;
-  for (let d = T.ballDiameter; spot.x + d <= maxX; d += 5) {
-    if (spotFree(spot.x + d, spot.z, ignoreId)) return { x: spot.x + d, z: spot.z };
+  for (let d = 1; own.x + d <= maxX; d += 1) {
+    if (spotFree(own.x + d, own.z, ignoreId)) return { x: own.x + d, z: own.z };
   }
-  for (let d = T.ballDiameter; spot.x - d >= -maxX; d += 5) {
-    if (spotFree(spot.x - d, spot.z, ignoreId)) return { x: spot.x - d, z: spot.z };
-  }
-  return { x: spot.x, z: spot.z };
+  return { x: maxX, z: own.z };             // 全都占着就贴库
 }
 
 /** 把裁判标为“待重摆”的彩球真的摆回台面 */
@@ -3123,14 +3204,45 @@ function onShotSettled(res) {
       practice.best = breakBefore;
       store.set('bestBreak', practice.best);
     }
-    const foul = events.find(e => e.type === 'foul');
-    if (foul) toast(`犯规：${foul.reason} · 罚 ${foul.points}`);
-    else if (breakBefore > 0) toast(`单杆 ${breakBefore} 分 · 重开`);
-    else toast('这一杆没进 · 重开');
+    if (frame.over) {
+      const w = frame.winner == null ? 0 : frame.winner;
+      showScorecard(frame, `清彩完成 · 本局单杆 ${frame.players[w].break}`);
+    } else {
+      const foul = events.find(e => e.type === 'foul');
+      if (foul) toast(`犯规：${foul.reason} · 罚 ${foul.points}`);
+      else if (breakBefore > 0) toast(`单杆 ${breakBefore} 分 · 重开`);
+      else toast('这一杆没进 · 重开');
+    }
     restartPractice();
   }
   refreshScore();
 }
+
+/** 局末记分卡（票 6；犯规记录归票 8） */
+function showScorecard(frame, sub) {
+  const card = document.getElementById('scorecard');
+  const rows = document.getElementById('sc-rows');
+  if (!card || !rows) return;
+  const subEl = document.getElementById('sc-sub');
+  if (subEl) subEl.textContent = sub || '';
+  rows.innerHTML = frame.players.map((p, i) => (
+    `<div class="row${frame.winner === i ? ' win' : ''}">`
+    + `<span class="name">${p.name}</span>`
+    + `<span class="score">${p.score}</span>`
+    + '</div>'
+  )).join('');
+  card.classList.add('show');
+}
+
+function hideScorecard() {
+  const card = document.getElementById('scorecard');
+  if (card) card.classList.remove('show');
+}
+
+const scorecardShown = () => {
+  const card = document.getElementById('scorecard');
+  return !!card && card.classList.contains('show');
+};
 
 /** 计分条：单杆 / 最佳 / 剩余红球 */
 function refreshScore() {
@@ -3222,6 +3334,12 @@ function boot() {
   refreshHud();
 
   window.addEventListener('keydown', e => {
+    // 记分卡开着时，任意键就是“继续”
+    if (scorecardShown()) {
+      e.preventDefault();
+      hideScorecard();
+      return;
+    }
     if (e.key === ' ' || e.code === 'Space') {
       e.preventDefault();                  // 空格默认会滚页面
       if (!play.active) toggleView(camera, cueBallOf);
@@ -3270,6 +3388,9 @@ function boot() {
   window.addEventListener('keyup', e => held.delete(e.code));
   window.addEventListener('blur', () => held.clear());
 
+  // 点记分卡也关掉
+  document.getElementById('scorecard').addEventListener('pointerdown', hideScorecard);
+
   window.addEventListener('resize', () => {
     camera.aspect = window.innerWidth / window.innerHeight;
     camera.updateProjectionMatrix();
@@ -3301,6 +3422,7 @@ function boot() {
     PHYS, simulateShot,
     newFrame, applyShotResult, ballKind, isOn, onLabel, BALL_VALUE, COLOUR_ORDER, MIN_FOUL,
     practice, respotPosition, respotPendingColours, undoPractice, restartPractice, onShotSettled, refreshScore, scene3d,
+    showScorecard, hideScorecard, scorecardShown, SPOT_PRIORITY,
     snapshotPractice, spotFree, withTable,
     scene, camera, orbit, renderer, ballMeshes, cueGroup,
     tableBalls, play, startShot, resetTable, updatePlayback, settleTable,
