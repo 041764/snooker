@@ -100,9 +100,10 @@
   <div id="hudtext">
     <div>抬杆 <b id="elevreadout">0°</b></div>
     <div>击球点 <b id="spinreadout">中杆</b></div>
+    <div>眼高 <b id="heightreadout">230mm</b></div>
   </div>
 </div>
-<div id="hint">鼠标瞄准（Shift 细调） · 左键后拉蓄力，松手出杆 · 右键拖拽环绕（绕母球） · F 换环绕中心 · 1–5 机位 · C 回杆后 · 空格俯视 · 滚轮抬杆 · Ctrl/⌘+滚轮 远近 · 方向键调塞盘 · L 辅助线 · R 复位 · 点画面锁定鼠标，<b>Esc</b> 解锁 · <a href="?test">?test</a></div>
+<div id="hint">鼠标瞄准（Shift 细调） · 左键后拉蓄力，松手出杆 · <b>Alt+滚轮 眼高</b>（趴到与桌面齐平） · 右键拖拽环绕 · Ctrl/⌘+滚轮 距离 · 滚轮抬杆 · F 换环绕中心 · 1–5 机位 · C 回杆后 · 空格俯视 · 方向键调塞盘 · L 辅助线 · R 复位 · 点画面锁定鼠标，<b>Esc</b> 解锁 · <a href="?test">?test</a></div>
 <div id="boot"><span>正在搭台</span><span class="err" id="boot-err"></span></div>
 <div id="crosshair"></div>
 <div id="toast"></div>
@@ -1011,6 +1012,34 @@ testCase('切换环绕中心不跳画面：换中心前后眼睛位置严格不�
   Object.assign(orbit, saved.orbit);
 });
 
+testCase('眼高与距离解耦：能趴到与桌面齐平，且不被距离拖动', () => {
+  const cue = { x: 0, z: 0 };
+  const low = aimPose(0, cue, CAM.eyeBack, CAM.eyeMinHeight);
+  near(low.eye.y, CAM.eyeMinHeight, 1e-9, '眼高应等于给定值');
+  ok(low.eye.y < 60, `最低眼高应接近台面，实际 ${low.eye.y.toFixed(0)}mm`);
+  ok(low.eye.y > 0, '下限也不能穿到台面以下');
+
+  // 用户诉求：视线与桌面齐平 —— 最低眼高时俯角必须很小
+  const ahead = Math.hypot(low.target.x - low.eye.x, low.target.z - low.eye.z);
+  const depression = Math.atan2(low.eye.y - low.target.y, ahead) * 180 / Math.PI;
+  ok(depression < 4, `最低眼高时俯角应 < 4°，实际 ${depression.toFixed(2)}°`);
+
+  // 同样的眼高，距离怎么拉都不该改变高度
+  for (const pull of [CAM.pullMin, 900, CAM.pullMax]) {
+    near(aimPose(0, cue, pull, 120).eye.y, 120, 1e-9, `pull=${pull} 时眼高应保持 120`);
+  }
+
+  // 不传 height 时退回旧行为（随距离抬高）
+  ok(
+    aimPose(0, cue, CAM.pullMax).eye.y > aimPose(0, cue, CAM.pullMin).eye.y,
+    '不给眼高时应随距离抬高',
+  );
+
+  // 越界夹取
+  near(aimPose(0, cue, CAM.eyeBack, 1).eye.y, CAM.eyeMinHeight, 1e-9, '过低应夹到下限');
+  near(aimPose(0, cue, CAM.eyeBack, 9999).eye.y, CAM.eyeMaxHeight, 1e-9, '过高应夹到上限');
+});
+
 /* ── 物理内核：只断言行为，不断言摩擦系数的具体数值 ── */
 
 /** 用简写摆位造一张测试台 */
@@ -1642,14 +1671,14 @@ function buildScene(renderer) {
 
 const CAM = Object.freeze({
   fov: 50,               // 垂直视场；比 T1 的 42° 宽，为的是后拉时杆不出画面（见交付记录 D19）
-  eyeHeight: 230,        // 趴姿眼高（高于台呢，mm）
+  eyeHeight: 230,        // 默认眼高（高于台呢，mm）
   eyeBack: 580,          // 眼在母球后方的默认距离（mm）；T1 是 420，T2 为看杆推到 580
   eyeSide: 60,           // 横向右偏（右手持杆者头略偏，mm）
   lookAhead: 900,        // 注视点沿瞄准线前伸（mm）
-  heightFalloff: 0.55,   // 拉远时抬高眼高的幂次
+  heightFalloff: 0.55,   // 不手动给眼高时，拉远抬高的幂次
   pullMin: 300,          // 镜头最近（mm）
   pullMax: 3600,         // 最远（mm）
-  eyeMinHeight: 150,     // 眼高下限，挡住相机穿到台面以下
+  eyeMinHeight: 45,      // 眼高下限：能压到几乎贴着台呢（用户要“视线与桌面齐平”）
   eyeMaxHeight: 1100,
   near: 0.02,            // 米；拉近时杆会从身边掠过，近平面要给小
 });
@@ -1669,6 +1698,7 @@ const view = {
   mode: 'follow',
   preset: '1',
   pull: CAM.eyeBack,                             // follow 模式的距离（mm）
+  height: CAM.eyeHeight,                         // follow 模式的眼高（mm），与距离解耦
 };
 
 /** orbit 模式的球面参数（毫米制，与物理同源） */
@@ -1682,11 +1712,11 @@ const orbit = {
 
 /** 固定机位。1/5 是 follow，2/3/4 是 orbit。 */
 const PRESETS = Object.freeze({
-  '1': { label: '杆后跟随', mode: 'follow', pull: CAM.eyeBack },
+  '1': { label: '杆后跟随', mode: 'follow', pull: CAM.eyeBack, height: CAM.eyeHeight },
   '2': { label: '全台俯视', mode: 'orbit', yaw: -Math.PI / 2, pitch: 1.40, dist: 4400, target: { x: 0, y: 0, z: 0 }, focusCue: false },
   '3': { label: 'baulk 端', mode: 'orbit', yaw: Math.PI, pitch: 0.13, dist: 3900, target: { x: 0, y: 40, z: 0 }, focusCue: false },
   '4': { label: '长边侧视', mode: 'orbit', yaw: Math.PI / 2, pitch: 0.30, dist: 4200, target: { x: 0, y: 40, z: 0 }, focusCue: false },
-  '5': { label: '母球特写', mode: 'follow', pull: 250 },
+  '5': { label: '母球特写', mode: 'follow', pull: 300, height: 80 },
 });
 
 function applyPreset(key) {
@@ -1696,6 +1726,7 @@ function applyPreset(key) {
   view.mode = p.mode;
   if (p.mode === 'follow') {
     view.pull = p.pull;
+    if (p.height != null) view.height = p.height;
   } else {
     orbit.yaw = p.yaw;
     orbit.pitch = p.pitch;
@@ -1704,6 +1735,12 @@ function applyPreset(key) {
     orbit.focusCue = !!p.focusCue;
   }
   return true;
+}
+
+/** 回到杆后跟随，但**保留**你调好的距离与眼高（C 键与“开始出杆自动回位”用它） */
+function returnToFollow() {
+  view.mode = 'follow';
+  view.preset = '1';
 }
 
 /** 把环绕中心换成新目标，但保持眼睛位置严格不变（画面零跳动）。
@@ -1811,19 +1848,22 @@ function clampSpin(x, y) {
 }
 
 /** 趴姿机位：眼在母球后上方，注视点沿瞄准线前伸到球心高度（即"顺着杆看出去"）。
-    pull 是镜头距母球的后退量（mm）；拉远时眼高按幂律抬高，拉近时压向杆高度。
+    pull 是镜头距母球的后退量（mm）；height 是眼高（mm），不给就按 pull 幂律推。
+    两者解耦：要的是“趴低”不是“凑近”—— 旧版把眼高绑在距离上，杆后视角最低也有
+    160mm，根本压不到台面高度，用户只能改去用右键，而右键一绕就脱离杆线，
+    杆法当场无法判断（见交付记录 D28）。
 
     注视点前伸量必须跟着 pull 一起长（lookAhead × p/eyeBack），否则拉远时俯角会飙到
      38°，母球反而掉出画面。按默认距离算出的俯角是 12.8°，远看时平到 ~5°。
     返回毫米坐标，不碰 THREE，不读全局状态 —— 除了 CAM 常量。 */
-function aimPose(yaw, cue, pull) {
+function aimPose(yaw, cue, pull, height) {
   const p = CLAMP(pull, CAM.pullMin, CAM.pullMax);
   const h = CLAMP(
-    CAM.eyeHeight * Math.pow(p / CAM.eyeBack, CAM.heightFalloff),
+    height == null ? CAM.eyeHeight * Math.pow(p / CAM.eyeBack, CAM.heightFalloff) : height,
     CAM.eyeMinHeight,
     CAM.eyeMaxHeight,
   );
-  const look = CAM.lookAhead * Math.max(1, p / CAM.eyeBack);
+  const look = CAM.lookAhead * Math.max(1, p / CAM.eyeBack, h / CAM.eyeHeight);
   const fx = Math.cos(yaw), fz = Math.sin(yaw);
   const r = rightOf(yaw);
   const eye = {
@@ -2015,10 +2055,13 @@ function toast(msg) {
   toastTimer = setTimeout(() => el.classList.remove('show'), 1400);
 }
 
-/** HUD：抬杆角度与击球点读数 */
+/** HUD：抬杆角度、击球点、眼高读数 */
 function refreshHud() {
   const elevEl = document.getElementById('elevreadout');
   if (elevEl) elevEl.textContent = `${Math.round(aim.elevation)}°`;
+
+  const heightEl = document.getElementById('heightreadout');
+  if (heightEl) heightEl.textContent = `${Math.round(view.height)}mm`;
 
   const spinEl = document.getElementById('spinreadout');
   if (!spinEl) return;
@@ -2105,7 +2148,7 @@ function updateAimKeys(dtSec) {
 }
 
 function currentPose(cue) {
-  if (view.mode === 'follow') return aimPose(aim.yaw, cue, view.pull);
+  if (view.mode === 'follow') return aimPose(aim.yaw, cue, view.pull, view.height);
   const target = orbit.focusCue && cue ? { x: cue.x, y: BALL_R, z: cue.z } : orbit.target;
   return overheadPose({ yaw: orbit.yaw, pitch: orbit.pitch, dist: orbit.dist, target });
 }
@@ -2156,6 +2199,12 @@ function bindView(camera, cueBallOf) {
 
   canvas.addEventListener('pointerdown', e => {
     if (play.active) return;
+    // 开始出杆就回到杆线：杆法只能沿着杆判断，侧看开枪必然是错的。
+    if (e.button === 0 && view.mode === 'orbit') {
+      returnToFollow();
+      placeCamera(camera, cueBallOf());
+      toast('回到杆后');
+    }
     drag.btn = e.button;
     if (e.button === 0) {
       requestLock();
@@ -2236,6 +2285,15 @@ function bindView(camera, cueBallOf) {
         view.pull = CLAMP(view.pull * k, CAM.pullMin, CAM.pullMax);
       }
       placeCamera(camera, cueBallOf());
+      return;
+    }
+
+    // Alt/Option + 滚轮 = 眼高（趴下去看接触点）。滚上去 = 站起来。
+    if (e.altKey) {
+      view.height = CLAMP(view.height - step * 0.45, CAM.eyeMinHeight, CAM.eyeMaxHeight);
+      returnToFollow();
+      placeCamera(camera, cueBallOf());
+      refreshHud();
       return;
     }
 
@@ -2440,9 +2498,9 @@ function boot() {
       toast(`${e.key} · ${PRESETS[e.key].label}`);
       return;
     }
-    // C 回杆后跟随
+    // C 回杆后跟随（保留调好的距离与眼高）
     if (e.key === 'c' || e.key === 'C') {
-      applyPreset('1');
+      returnToFollow();
       placeCamera(camera, cueBallOf());
       toast('C · 杆后跟随');
       return;
@@ -2500,7 +2558,7 @@ function boot() {
     scene, camera, orbit, renderer, ballMeshes, cueGroup,
     tableBalls, play, startShot, resetTable,
     CAM, aim, view, aimPose, overheadPose, currentPose, toggleView,
-    orbit, PRESETS, applyPreset, detachToOrbit, retargetOrbit, toggleOrbitFocus,
+    orbit, PRESETS, applyPreset, detachToOrbit, retargetOrbit, toggleOrbitFocus, returnToFollow,
     CUE, PULL, AIM, powerFromPull, applyAimDelta, charge, held, poseCue, shotFromAim,
     spinFromDisc, tipOffsetMm, clampSpin, squirtAngle, shotDirection, aimLines, refreshHud, bindSpinPad, paintSpinPad,
     updateAimKeys, updateCue, updateAimLines, placeCamera,
