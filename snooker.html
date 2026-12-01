@@ -55,7 +55,7 @@
 </head>
 <body>
 <canvas id="scene"></canvas>
-<div id="hint">点台面出杆（近软远硬） · 空格切俯视 · Ctrl/⌘+滚轮 远近 · R 复位 · <a href="?test">?test</a> 跑测试</div>
+<div id="hint">鼠标瞄准（Shift 细调） · 按住左键后拉蓄力，松手出杆 · 空格俯视 · Ctrl/⌘+滚轮 远近 · R 复位 · <a href="?test">?test</a></div>
 <div id="boot"><span>正在搭台</span><span class="err" id="boot-err"></span></div>
 <section id="tests"></section>
 
@@ -724,6 +724,43 @@ testCase('两个机位都在台面上方，俯视远高于趴姿，注视点沿�
   }
 });
 
+testCase('后拉 60mm 起算 0.12、340mm 满力，越界夹取且单调', () => {
+  near(powerFromPull(PULL.min), 0.12, 1e-9, '起拉点');
+  near(powerFromPull(PULL.max), 1.0, 1e-9, '满力点');
+  near(powerFromPull((PULL.min + PULL.max) / 2), (PULL.minPower + 1) * 0.5, 1e-9, '中点应线性');
+
+  eq(powerFromPull(0), PULL.minPower, '小于起拉点应取最小力');
+  eq(powerFromPull(-500), PULL.minPower, '负后拉应取最小力');
+  eq(powerFromPull(PULL.max + 1000), 1, '超出行程应封顶到满力');
+
+  let prev = -1;
+  for (let mm = 0; mm <= 500; mm += 5) {
+    const p = powerFromPull(mm);
+    ok(p >= prev - 1e-12, `后拉 ${mm}mm 时力度反而变小（${prev.toFixed(4)} → ${p.toFixed(4)}）`);
+    ok(p >= PULL.minPower && p <= 1, `后拉 ${mm}mm 时力度 ${p.toFixed(4)} 跑出 0.12–1`);
+    prev = p;
+  }
+
+  // 不拉够 PULL.min 不许出杆
+  ok(PULL.min > 0, '起拉阀值必须大于 0，否则点一下就会打出去');
+  ok(powerFromPull(PULL.min - 1) === PULL.minPower, '起拉阀以下应拖底在最小力');
+});
+
+testCase('瞄准灵敏度 0.0012 rad/px，Shift 正好慢十倍，A/D 每秒扙90°', () => {
+  near(applyAimDelta(0, 100, false), 0.12, 1e-12, '向右 100px');
+  near(applyAimDelta(0, 100, true), 0.012, 1e-12, '向右 100px + Shift');
+  near(applyAimDelta(0, -100, false), -0.12, 1e-12, '向左 100px');
+  near(applyAimDelta(1.5, 200, false), 1.5 + 0.24, 1e-12, '从已有 yaw 累积');
+
+  const normal = applyAimDelta(0, 137, false);
+  const fine = applyAimDelta(0, 137, true);
+  near(fine, normal / 10, 1e-12, 'Shift 应正好慢十倍');
+
+  near(AIM.keyRadPerSec, Math.PI / 2, 1e-12, 'A/D 每秒 90°');
+  // 零位移不得改动 yaw
+  eq(applyAimDelta(0.7, 0, false), 0.7, '鼠标没动时 yaw 不该变');
+});
+
 /* ── 物理内核：只断言行为，不断言摩擦系数的具体数值 ── */
 
 /** 用简写摆位造一张测试台 */
@@ -1043,6 +1080,54 @@ const m = mm => mm * 0.001;
 
 const canvas = document.getElementById('scene');
 
+/* ── 球杆：真实尺寸的四段式（皮头 / 先角 / 前节 / 后把），全长 1450mm ──
+   局部坐标：皮头在原点，后把沿 +y 延伸。摆位由 poseCue 负责。 */
+
+const CUE = Object.freeze({
+  length: 1450,
+  tipDia: 9.5,
+  ferruleDia: 10,
+  shaftButtDia: 18,
+  buttDia: 29,
+  tipLen: 10,
+  ferruleLen: 12,
+  shaftLen: 950,
+  buttLen: 478,          // 10 + 12 + 950 + 478 = 1450
+  gap: 2,                // 皮头与球面的间隙（mm）
+});
+
+function buildCue() {
+  const group = new THREE.Group();
+  group.matrixAutoUpdate = false;      // 位置/朝向每帧由 poseCue 直接写
+
+  /** 一段锥体：rEnd 在上（+y）端、rStart 在下端，从 y0 开始向上延伸 len */
+  const segment = (rStart, rEnd, len, y0, color, roughness, clearcoat) => {
+    const geo = new THREE.CylinderGeometry(m(rEnd), m(rStart), m(len), 24, 1, false);
+    geo.translate(0, m(y0 + len / 2), 0);
+    const mat = new THREE.MeshPhysicalMaterial({
+      color, roughness, metalness: 0,
+      clearcoat, clearcoatRoughness: 0.16, envMapIntensity: 0.9,
+    });
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.castShadow = true;
+    return mesh;
+  };
+
+  const C = CUE;
+  group.add(segment(C.tipDia / 2, C.tipDia / 2, C.tipLen, 0, 0x1e4d8f, 0.86, 0.08));
+  group.add(segment(C.ferruleDia / 2, C.ferruleDia / 2, C.ferruleLen, C.tipLen, 0xf4ecd8, 0.28, 0.9));
+  group.add(segment(
+    C.tipDia / 2, C.shaftButtDia / 2, C.shaftLen,
+    C.tipLen + C.ferruleLen, 0xdcbe8a, 0.34, 0.85,
+  ));
+  group.add(segment(
+    C.shaftButtDia / 2, C.buttDia / 2, C.buttLen,
+    C.tipLen + C.ferruleLen + C.shaftLen, 0x3b1d12, 0.32, 0.9,
+  ));
+
+  return group;
+}
+
 function buildScene(renderer) {
   const scene = new THREE.Scene();
   scene.fog = new THREE.FogExp2(0x04060a, 0.055);
@@ -1254,6 +1339,11 @@ function buildScene(renderer) {
     ballMeshes.set(b.id, mesh);
   }
 
+  /* ── 球杆（默认隐藏，出杆前才显形） ── */
+  const cueGroup = buildCue();
+  cueGroup.visible = false;
+  scene.add(cueGroup);
+
   /* ── 灯光 ── */
   scene.add(new THREE.HemisphereLight(0x223547, 0x05080a, 0.16));
 
@@ -1285,7 +1375,7 @@ function buildScene(renderer) {
   envTex.dispose();
   pmrem.dispose();
 
-  return { scene, ballMeshes };
+  return { scene, ballMeshes, cueGroup };
 }
 
 /* ════════════════ 06 · 瞄准状态与相机 ════════════════
@@ -1294,9 +1384,9 @@ function buildScene(renderer) {
    而不是只能靠眼睛看。毫米制，与物理层同源。 */
 
 const CAM = Object.freeze({
-  fov: 42,               // 垂直视场
+  fov: 50,               // 垂直视场；比 T1 的 42° 宽，为的是后拉时杆不出画面（见交付记录 D19）
   eyeHeight: 230,        // 趴姿眼高（高于台呢，mm）
-  eyeBack: 420,          // 眼在母球后方的默认距离（mm）
+  eyeBack: 580,          // 眼在母球后方的默认距离（mm）；T1 是 420，T2 为看杆推到 580
   eyeSide: 60,           // 横向右偏（右手持杆者头略偏，mm）
   lookAhead: 900,        // 注视点沿瞄准线前伸（mm）
   heightFalloff: 0.55,   // 拉远时抬高眼高的幂次
@@ -1323,6 +1413,40 @@ const orbit = { yaw: 0.95, pitch: 0.74, dist: 5400, target: { x: 0, y: 60, z: 0 
 
 /** 沿瞄准方向的右手向量（f × up）。yaw=0 时为 +z。 */
 const rightOf = yaw => ({ x: -Math.sin(yaw), z: Math.cos(yaw) });
+
+/* ── 出杆行程：真实出杆 200–300mm，后拉越远打得越重 ──
+   pullMax 定为 240 而不是 340：皮头后拉到 240mm 时已经压在画面下边界上方 4.6°，
+   再大就会掉出视野，而“看得见自己拉了多远”是本票的验收项（见交付记录 D20）。 */
+const PULL = Object.freeze({
+  min: 60,          // 后拉不足 60mm 视为取消，不出杆
+  max: 240,         // 240mm 满力
+  minPower: 0.12,
+  pxToMm: 1.5,      // 鼠标竖直方向 1px = 1.5mm 后拉
+});
+
+/** 后拉量（mm）→ 力度（0..1）。线性、越界夹取。纯函数。 */
+function powerFromPull(mm) {
+  const t = CLAMP((mm - PULL.min) / (PULL.max - PULL.min), 0, 1);
+  return PULL.minPower + (1 - PULL.minPower) * t;
+}
+
+/* ── 瞄准灵敏度 ── */
+const AIM = Object.freeze({
+  radPerPx: 0.0012,              // ≈0.069°/px
+  fineScale: 0.1,                // Shift 慢十倍
+  keyRadPerSec: Math.PI / 2,     // A / D 粗调：90°/s
+});
+
+/** 鼠标水平位移 → 新 yaw。纯函数，Shift 时灵敏度降为 1/10。 */
+function applyAimDelta(yaw, dxPx, fine) {
+  return yaw + dxPx * AIM.radPerPx * (fine ? AIM.fineScale : 1);
+}
+
+/** 当前后拉状态（按住左键时 active） */
+const charge = { active: false, pull: 0, y0: 0 };
+
+/** 按下的物理键，用于 A / D 粗调 */
+const held = new Set();
 
 /** 趴姿机位：眼在母球后上方，注视点沿瞄准线前伸到球心高度（即"顺着杆看出去"）。
     pull 是镜头距母球的后退量（mm）；拉远时眼高按幂律抬高，拉近时压向杆高度。
@@ -1364,6 +1488,50 @@ function overheadPose(o) {
   };
 }
 
+/* ── 球杆摆位 ──
+   杆轴穿过母球中心，皮头与球面留 2mm；后拉时沿杆轴后退。
+   局部 +y（后把方向）对齐到 -d，抬杆时后把自然抬起。 */
+
+const _cueUp = new THREE.Vector3(0, 1, 0);
+const _cueAxis = new THREE.Vector3();
+
+function poseCue(group, cueBall, yaw, pullMm, elevationDeg) {
+  const e = (elevationDeg || 0) * Math.PI / 180;
+  const d = {                                  // 杆指向：皮头 → 母球
+    x: Math.cos(yaw) * Math.cos(e),
+    y: -Math.sin(e),
+    z: Math.sin(yaw) * Math.cos(e),
+  };
+  const back = BALL_R + CUE.gap + pullMm;
+
+  _cueAxis.set(-d.x, -d.y, -d.z).normalize();
+  group.quaternion.setFromUnitVectors(_cueUp, _cueAxis);
+  group.position.set(
+    m(cueBall.x - d.x * back),
+    m(BALL_R - d.y * back),
+    m(cueBall.z - d.z * back),
+  );
+  group.updateMatrix();
+}
+
+/** 每帧刷新球杆：出杆中、俯视模式、或母球不在了就隐藏 */
+function updateCue(cueGroup, cueBall) {
+  if (!cueGroup) return;
+  const show = view.mode === 'aim' && !play.active
+    && !!cueBall && cueBall.onTable !== false;
+  cueGroup.visible = show;
+  if (show) poseCue(cueGroup, cueBall, aim.yaw, charge.active ? charge.pull : 0, aim.elevation);
+}
+
+/** A / D 粗调转身，补上无指针锁定留下的死角 */
+function updateAimKeys(dtSec) {
+  if (play.active || view.mode !== 'aim') return;
+  let d = 0;
+  if (held.has('KeyA') || held.has('ArrowLeft')) d -= 1;
+  if (held.has('KeyD') || held.has('ArrowRight')) d += 1;
+  if (d !== 0) aim.yaw += d * AIM.keyRadPerSec * dtSec;
+}
+
 function currentPose(cue) {
   return view.mode === 'overhead' ? overheadPose(orbit) : aimPose(aim.yaw, cue, view.pull);
 }
@@ -1374,33 +1542,48 @@ function placeCamera(camera, cue) {
   camera.lookAt(m(pose.target.x), m(pose.target.y), m(pose.target.z));
 }
 
-/* 输入绑定。T1 的职责划分：
-   - 空格：趴姿 ⇄ 俯视
-   - Ctrl/⌘ + 滚轮：镜头远近（拉近时联动压低）
+/* 输入绑定。职责划分：
+   - 鼠标水平移动：瞄准（Shift 细调）；A / D 粗调
+   - 按住左键并向下拖：后拉到力度，松手出杆；不足 60mm 视为取消
    - 右键拖拽：只有俯视模式下才环绕
-   - 左键：T1 仍沿用票 2 的「点台面出杆」，T2 换成后拉蓄力
+   - 空格：趴姿 ⇄ 全台俯视；Ctrl/⌘ + 滚轮：镜头远近；光滚轮留给 T3 的抬杆
    出杆播放中除 R 外全部锁定。 */
-function bindView(camera, cueBallOf, onTap) {
-  const drag = { active: false, btn: 0, x: 0, y: 0, sx: 0, sy: 0, moved: 0, t0: 0 };
+function bindView(camera, cueBallOf) {
+  const drag = { btn: -1, x: 0, y: 0 };
 
   canvas.addEventListener('contextmenu', e => e.preventDefault());
 
   canvas.addEventListener('pointerdown', e => {
     if (play.active) return;
-    drag.active = true;
     drag.btn = e.button;
-    drag.x = drag.sx = e.clientX;
-    drag.y = drag.sy = e.clientY;
-    drag.moved = 0;
-    drag.t0 = performance.now();
+    drag.x = e.clientX;
+    drag.y = e.clientY;
     canvas.setPointerCapture(e.pointerId);
-    canvas.style.cursor = 'grabbing';
+    if (e.button === 0 && view.mode === 'aim') {
+      charge.active = true;
+      charge.pull = 0;
+      charge.y0 = e.clientY;
+      canvas.style.cursor = 'grabbing';
+    }
   });
 
   canvas.addEventListener('pointermove', e => {
-    if (!drag.active) return;
-    drag.moved = Math.max(drag.moved, Math.hypot(e.clientX - drag.sx, e.clientY - drag.sy));
-    if (view.mode === 'overhead' && drag.btn === 2) {
+    if (play.active) return;
+
+    // 未按键：鼠标水平位移就是瞄准（SPEC：不需要按住键才能瞄准）
+    if (drag.btn < 0 && view.mode === 'aim') {
+      aim.yaw = applyAimDelta(aim.yaw, e.movementX || 0, e.shiftKey);
+      return;
+    }
+
+    // 按住左键：向下拖 = 后拉（超过满行程就硬停，不把杆拉出画面）
+    if (drag.btn === 0 && charge.active) {
+      charge.pull = CLAMP((e.clientY - charge.y0) * PULL.pxToMm, 0, PULL.max);
+      aim.power = charge.pull >= PULL.min ? powerFromPull(charge.pull) : 0;
+      return;
+    }
+
+    if (drag.btn === 2 && view.mode === 'overhead') {
       orbit.yaw -= (e.clientX - drag.x) * 0.0062;
       orbit.pitch = CLAMP(orbit.pitch + (e.clientY - drag.y) * 0.005, 0.10, 1.45);
       drag.x = e.clientX;
@@ -1410,20 +1593,24 @@ function bindView(camera, cueBallOf, onTap) {
   });
 
   const release = e => {
-    if (!drag.active) return;
-    drag.active = false;
+    const wasCharging = charge.active && drag.btn === 0;
     if (e.pointerId !== undefined && canvas.hasPointerCapture(e.pointerId)) {
       canvas.releasePointerCapture(e.pointerId);
     }
-    canvas.style.cursor = 'grab';
-    // 几乎没动、时间也短 → 当成点击而不是拖拽（T2 会删掉这一段）
-    if (onTap && drag.btn === 0 && e.type === 'pointerup' && drag.moved < 6 && performance.now() - drag.t0 < 500) {
-      onTap(e);
-    }
+    drag.btn = -1;
+    canvas.style.cursor = 'default';
+    if (!wasCharging) return;
+
+    charge.active = false;
+    const pull = charge.pull;
+    charge.pull = 0;
+    aim.power = 0;
+    if (pull < PULL.min) return;              // 点一下、或者拉太少 → 取消，不出杆
+    startShot(shotFromAim(powerFromPull(pull)));
   };
   canvas.addEventListener('pointerup', release);
   canvas.addEventListener('pointercancel', release);
-  canvas.style.cursor = 'grab';
+  canvas.style.cursor = 'default';
 
   canvas.addEventListener('wheel', e => {
     e.preventDefault();
@@ -1476,9 +1663,21 @@ function resetTable(ballMeshes) {
   placeMeshes(ballMeshes);
 }
 
-function startShot(yaw, power) {
+/** 把当前瞄准状态固化成一次出杆描述。T3 的抬杆与塞就从这里进去。 */
+function shotFromAim(power) {
+  return {
+    yaw: aim.yaw,
+    power,
+    elevation: aim.elevation,
+    spin: { x: aim.spin.x, y: aim.spin.y },
+  };
+}
+
+function startShot(shot) {
   if (play.active) return null;
-  const result = simulateShot(tableBalls, { yaw, power });
+  const s = shot || shotFromAim(0);
+  aim.power = CLAMP(s.power || 0, 0, 1);
+  const result = simulateShot(tableBalls, s);
   play.result = result;
   play.t = 0;
   play.active = true;
@@ -1582,7 +1781,7 @@ function boot() {
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
   const camera = new THREE.PerspectiveCamera(CAM.fov, window.innerWidth / window.innerHeight, CAM.near, 60);
-  const { scene, ballMeshes } = buildScene(renderer);
+  const { scene, ballMeshes, cueGroup } = buildScene(renderer);
 
   const cueBallOf = () => tableBalls.find(b => b.id === 'cue') || { x: 0, z: 0 };
   placeCamera(camera, cueBallOf());
@@ -1595,33 +1794,7 @@ function boot() {
     placeCamera(camera, cue);
   }
 
-  /* 点击台面 → 把母球朝点击点推出去。力度由点击距离决定（近软远硬），
-     这只是第 2 票的临时输入，第 3 票会换成后拉蓄力。 */
-  const raycaster = new THREE.Raycaster();
-  const tapPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -m(BALL_R));
-  const hitPoint = new THREE.Vector3();
-
-  function shootAt(e) {
-    if (play.active) return;
-    const cue = tableBalls.find(b => b.id === 'cue');
-    if (!cue || cue.onTable === false) return;
-
-    const rect = canvas.getBoundingClientRect();
-    const ndc = new THREE.Vector2(
-      ((e.clientX - rect.left) / rect.width) * 2 - 1,
-      -((e.clientY - rect.top) / rect.height) * 2 + 1,
-    );
-    raycaster.setFromCamera(ndc, camera);
-    if (!raycaster.ray.intersectPlane(tapPlane, hitPoint)) return;
-
-    const dx = hitPoint.x / U - cue.x;
-    const dz = hitPoint.z / U - cue.z;
-    const dist = Math.hypot(dx, dz);
-    if (dist < 40) return;                       // 点在母球上，方向不可靠
-    startShot(Math.atan2(dz, dx), CLAMP(dist / 2600, 0.07, 1));
-  }
-
-  bindView(camera, cueBallOf, shootAt);
+  bindView(camera, cueBallOf);
 
   window.addEventListener('keydown', e => {
     if (e.key === ' ' || e.code === 'Space') {
@@ -1630,7 +1803,10 @@ function boot() {
       return;
     }
     if ((e.key === 'r' || e.key === 'R') && !play.active) resetTable(ballMeshes);
+    held.add(e.code);
   });
+  window.addEventListener('keyup', e => held.delete(e.code));
+  window.addEventListener('blur', () => held.clear());
 
   window.addEventListener('resize', () => {
     camera.aspect = window.innerWidth / window.innerHeight;
@@ -1645,8 +1821,10 @@ function boot() {
     const dtMs = Math.min(80, now - prevT);    // 切后台回来时别把整杆一瞬间喷完
     prevT = now;
 
+    updateAimKeys(dtMs / 1000);
     updatePlayback(dtMs, ballMeshes);
     syncCamera();
+    updateCue(cueGroup, cueBallOf());
     renderer.render(scene, camera);
 
     if (firstFrame) {
@@ -1658,9 +1836,10 @@ function boot() {
   window.snooker = {
     T, SPOTS, POCKETS, LAYOUT, initialLayout, redRack, railInnerContour,
     PHYS, simulateShot,
-    scene, camera, orbit, renderer, ballMeshes,
+    scene, camera, orbit, renderer, ballMeshes, cueGroup,
     tableBalls, play, startShot, resetTable,
     CAM, aim, view, aimPose, overheadPose, currentPose, toggleView,
+    CUE, PULL, AIM, powerFromPull, applyAimDelta, charge, held, poseCue, shotFromAim,
     test: runSuite,
   };
 }
