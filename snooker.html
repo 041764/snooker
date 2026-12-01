@@ -40,6 +40,16 @@
   }
   #hudtext { font-size: 12px; line-height: 1.75; letter-spacing: .03em; color: #6f808d; }
   #hudtext b { color: #ccd8e2; font-weight: 600; }
+
+  /* 指针锁定后的准心（锁定状态下系统光标是隐藏的） */
+  #crosshair {
+    position: fixed; left: 50%; top: 50%; width: 7px; height: 7px; margin: -3.5px 0 0 -3.5px;
+    border-radius: 50%; background: rgba(240,246,252,.62);
+    box-shadow: 0 0 0 1px rgba(0,0,0,.55), 0 0 8px rgba(0,0,0,.6);
+    display: none; pointer-events: none; z-index: 6;
+  }
+  body.locked #crosshair { display: block; }
+  body.locked { cursor: none; }
   #toast {
     position: fixed; left: 50%; bottom: 96px; transform: translateX(-50%);
     padding: 6px 14px; border-radius: 6px; font-size: 12.5px; letter-spacing: .05em;
@@ -92,8 +102,9 @@
     <div>击球点 <b id="spinreadout">中杆</b></div>
   </div>
 </div>
-<div id="hint">鼠标瞄准（Shift 细调） · 左键后拉蓄力，松手出杆 · <b>右键拖拽环绕</b> · <b>1–5 机位</b> · C 回杆后 · 空格俯视 · 滚轮抬杆 · Ctrl/⌘+滚轮 远近 · L 辅助线 · R 复位 · <a href="?test">?test</a></div>
+<div id="hint">鼠标瞄准（Shift 细调） · 左键后拉蓄力，松手出杆 · 右键拖拽环绕 · 1–5 机位 · C 回杆后 · 空格俯视 · 滚轮抬杆 · Ctrl/⌘+滚轮 远近 · 方向键调塞盘 · L 辅助线 · R 复位 · 点画面锁定鼠标，<b>Esc</b> 解锁 · <a href="?test">?test</a></div>
 <div id="boot"><span>正在搭台</span><span class="err" id="boot-err"></span></div>
+<div id="crosshair"></div>
 <div id="toast"></div>
 <section id="tests"></section>
 
@@ -887,8 +898,7 @@ testCase('五个固定机位都有效、互不相同，且能用 C 回到杆后'
   Object.assign(orbit, saved.orbit);
 });
 
-testCase('塞盘映射到击球点：边界恰好 0.72R，超拉不溢出、短拉不缩水', () => {
-  const R = 100;                          // 盘半径 100px，便于算
+testCase('塞盘映射到击球点：边界恰好 0.72R，超拉不溢出、短拉不缩水', () => {  const R = 100;                          // 盘半径 100px，便于算
   const max = PHYS.tipLimit * BALL_R;     // 0.72R
 
   const edge = spinFromDisc(R, 0, R);
@@ -915,6 +925,24 @@ testCase('塞盘映射到击球点：边界恰好 0.72R，超拉不溢出、短�
   const centre = spinFromDisc(0, 0, R);
   eq(centre.x, 0, '居中应是 0');
   eq(centre.y, 0, '居中应是 0');
+});
+
+testCase('方向键调击球点不会跑出单位圆（指针锁定时唯一的调塞方式）', () => {
+  // 一直往右上堆，最终必须停在圆上而不是飞出去
+  let s = { x: 0, y: 0 };
+  for (let i = 0; i < 400; i++) s = clampSpin(s.x + 0.05, s.y + 0.05);
+  near(Math.hypot(s.x, s.y), 1, 1e-12, '一直推应该停在单位圆上');
+  near(s.x, s.y, 1e-12, '斜向推应保持对称');
+
+  // 圆内不该被改动
+  const inside = clampSpin(0.3, -0.4);
+  eq(inside.x, 0.3, '圆内 x 不该动');
+  eq(inside.y, -0.4, '圆内 y 不该动');
+
+  // 反方向的钳位不改变朝向
+  const out = clampSpin(-3, 4);
+  near(Math.hypot(out.x, out.y), 1, 1e-12, '反方向也应夹到单位圆');
+  near(out.x / out.y, -3 / 4, 1e-12, '夹取后方向必须不变');
 });
 
 testCase('加塞让出球方向偏离杆指方向，且随侧塞单调', () => {
@@ -1694,7 +1722,7 @@ function applyAimDelta(yaw, dxPx, fine) {
 }
 
 /** 当前后拉状态（按住左键时 active） */
-const charge = { active: false, pull: 0, y0: 0 };
+const charge = { active: false, pull: 0 };
 
 /** 按下的物理键，用于 A / D 粗调 */
 const held = new Set();
@@ -1703,17 +1731,20 @@ const held = new Set();
    盘上拖出的二维偏移（单位：盘半径）→ 击球点偏移。
    盘边缘 = PHYS.tipLimit·R（再往外就滑杆了）；拉出盘外方向不变、长度夹在单位圆上。 */
 function spinFromDisc(dxPx, dyPx, radiusPx) {
-  const rx = dxPx / radiusPx;
-  const ry = -dyPx / radiusPx;                 // 屏幕 y 向下，盘的“上”是正上旋
-  const mag = Math.hypot(rx, ry);
-  const k = mag > 1 ? 1 / mag : 1;
-  return { x: rx * k, y: ry * k };
+  return clampSpin(dxPx / radiusPx, -dyPx / radiusPx);
 }
 
 /** 塞盘偏移 → 物理击球点偏移（mm）。上界就是 PHYS.tipLimit·R。 */
 function tipOffsetMm(spin) {
   const max = PHYS.tipLimit * BALL_R;
   return { side: spin.x * max, vertical: spin.y * max };
+}
+
+/** 把任意二维偏移夹进单位圆（方向不变） */
+function clampSpin(x, y) {
+  const mag = Math.hypot(x, y);
+  if (mag <= 1) return { x, y };
+  return { x: x / mag, y: y / mag };
 }
 
 /** 趴姿机位：眼在母球后上方，注视点沿瞄准线前伸到球心高度（即"顺着杆看出去"）。
@@ -1794,10 +1825,8 @@ function poseCue(group, cueBall, yaw, pullMm, elevationDeg, spin) {
 /** 每帧刷新球杆：出杆中、俯视模式、或母球不在了就隐藏 */
 function updateCue(cueGroup, cueBall) {
   if (!cueGroup) return;
-  // 真正的顶部俯视才藏杆（一把杆横在整张台上很碍事），侧视/自由环绕都留着
-  const overheadish = view.mode === 'orbit' && orbit.pitch > 1.1;
-  const show = !overheadish && !play.active
-    && !!cueBall && cueBall.onTable !== false;
+  // 任何机位都显示杆（俯视里那根杆正好就是瞄准方向，藏了反而没法瞄）
+  const show = !play.active && !!cueBall && cueBall.onTable !== false;
   cueGroup.visible = show;
   if (show) {
     poseCue(
@@ -1941,18 +1970,22 @@ function refreshHud() {
   spinEl.textContent = `${parts.length ? parts.join(' · ') : '中杆'} ${Math.round(mag * 100)}%`;
 }
 
+/** 把当前击球点同步到塞盘圆点与 HUD */
+function paintSpinPad() {
+  const dot = document.getElementById('spindot');
+  if (dot) {
+    dot.style.left = `${50 + aim.spin.x * 50}%`;
+    dot.style.top = `${50 - aim.spin.y * 50}%`;
+  }
+  refreshHud();
+}
+
 /** 塞盘：拖动设置击球点，双击归零 */
 function bindSpinPad() {
   const pad = document.getElementById('spinpad');
-  const dot = document.getElementById('spindot');
-  if (!pad || !dot) return;
+  if (!pad) return;
 
   let dragging = false;
-  const paint = () => {
-    dot.style.left = `${50 + aim.spin.x * 50}%`;
-    dot.style.top = `${50 - aim.spin.y * 50}%`;
-    refreshHud();
-  };
   const apply = e => {
     const r = pad.getBoundingClientRect();
     aim.spin = spinFromDisc(
@@ -1960,7 +1993,7 @@ function bindSpinPad() {
       e.clientY - (r.top + r.height / 2),
       r.width / 2,
     );
-    paint();
+    paintSpinPad();
   };
 
   pad.addEventListener('pointerdown', e => {
@@ -1977,19 +2010,35 @@ function bindSpinPad() {
   pad.addEventListener('dblclick', e => {
     e.preventDefault();
     aim.spin = { x: 0, y: 0 };
-    paint();
+    paintSpinPad();
   });
 
-  paint();
+  paintSpinPad();
 }
 
-/** A / D 粗调转身，补上无指针锁定留下的死角 */
+/** A / D 粗调转身；方向键调击球点（指针锁定时塞盘够不着，所以键盘必须有） */
 function updateAimKeys(dtSec) {
   if (play.active) return;
-  let d = 0;
-  if (held.has('KeyA') || held.has('ArrowLeft')) d -= 1;
-  if (held.has('KeyD') || held.has('ArrowRight')) d += 1;
-  if (d !== 0) aim.yaw += d * AIM.keyRadPerSec * dtSec;
+
+  let turn = 0;
+  if (held.has('KeyA')) turn -= 1;
+  if (held.has('KeyD')) turn += 1;
+  if (turn !== 0) aim.yaw += turn * AIM.keyRadPerSec * dtSec;
+
+  const SPIN_RATE = 0.6;                  // 每秒 0.6（盘半径的倍数）
+  let sx = 0, sy = 0;
+  if (held.has('ArrowLeft')) sx -= 1;
+  if (held.has('ArrowRight')) sx += 1;
+  if (held.has('ArrowUp')) sy += 1;
+  if (held.has('ArrowDown')) sy -= 1;
+  if (sx !== 0 || sy !== 0) {
+    const next = clampSpin(
+      aim.spin.x + sx * SPIN_RATE * dtSec,
+      aim.spin.y + sy * SPIN_RATE * dtSec,
+    );
+    aim.spin = next;
+    paintSpinPad();
+  }
 }
 
 function currentPose(cue) {
@@ -2004,44 +2053,72 @@ function placeCamera(camera, cue) {
   camera.lookAt(m(pose.target.x), m(pose.target.y), m(pose.target.z));
 }
 
-/* 输入绑定。职责划分（见 spec D11 / D25）：
+/* 输入绑定。职责划分（见 spec D11 / D25 / D26）：
    - 鼠标水平移动：瞄准（Shift 细调）；A / D 粗调
    - 左键按住向下拖：后拉到力度，松手出杆；不足 60mm 视为取消
    - 右键拖拽：环绕，**任何模式下都生效**，拖到哪停哪
    - 1–5：固定机位；C：回杆后；空格：当前机位 ⇄ 全台俯视
    - 滚轮：抬杆；Ctrl/⌘+滚轮：镜头远近；L：辅助线开关
-   出杆播放中除 R 外全部锁定。 */
+   - 方向键：调击球点（指针锁定时塞盘够不着）
+   - 点一下画面就锁定指针，不会再滑到屏幕边缘；Esc 解锁去操作塞盘
+   出杆播放中除 R 外全部锁定。
+   所有位移一律用 movementX/Y：指针锁定后 clientX/clientY 是冻住的。 */
 function bindView(camera, cueBallOf) {
-  const drag = { btn: -1, x: 0, y: 0 };
+  const drag = { btn: -1 };
+  const locked = () => document.pointerLockElement === canvas;
 
   canvas.addEventListener('contextmenu', e => e.preventDefault());
+
+  document.addEventListener('pointerlockchange', () => {
+    const on = locked();
+    document.body.classList.toggle('locked', on);
+    if (!on) {
+      // 解锁（比如按了 Esc）时如果还按着左键，把这次后拉作废，
+      // 否则杆会一直举着、下一次点击又会直接触发那一下未完成的出杆。
+      charge.active = false;
+      charge.pull = 0;
+      aim.power = 0;
+      drag.btn = -1;
+      canvas.style.cursor = 'default';
+    }
+  });
+
+  function requestLock() {
+    if (locked()) return;
+    try {
+      const p = canvas.requestPointerLock && canvas.requestPointerLock();
+      if (p && typeof p.catch === 'function') p.catch(() => {});   // Esc 后 1s 内会被拒，忽略
+    } catch { /* 浏览器不支持就照常跑，只是会滑到屏幕边缘 */ }
+  }
 
   canvas.addEventListener('pointerdown', e => {
     if (play.active) return;
     drag.btn = e.button;
-    drag.x = e.clientX;
-    drag.y = e.clientY;
-    canvas.setPointerCapture(e.pointerId);
     if (e.button === 0) {
+      requestLock();
       charge.active = true;
       charge.pull = 0;
-      charge.y0 = e.clientY;
       canvas.style.cursor = 'grabbing';
+    }
+    if (!locked()) {
+      try { canvas.setPointerCapture(e.pointerId); } catch { /* ignore */ }
     }
   });
 
   canvas.addEventListener('pointermove', e => {
     if (play.active) return;
+    const dx = e.movementX || 0;
+    const dy = e.movementY || 0;
 
     // 未按键：鼠标水平位移就是瞄准（SPEC：不需要按住键才能瞄准）
     if (drag.btn < 0) {
-      aim.yaw = applyAimDelta(aim.yaw, e.movementX || 0, e.shiftKey);
+      aim.yaw = applyAimDelta(aim.yaw, dx, e.shiftKey);
       return;
     }
 
     // 按住左键：向下拖 = 后拉（超过满行程就硬停，不把杆拉出画面）
     if (drag.btn === 0 && charge.active) {
-      charge.pull = CLAMP((e.clientY - charge.y0) * PULL.pxToMm, 0, PULL.max);
+      charge.pull = CLAMP(charge.pull + dy * PULL.pxToMm, 0, PULL.max);
       aim.power = charge.pull >= PULL.min ? powerFromPull(charge.pull) : 0;
       return;
     }
@@ -2050,10 +2127,8 @@ function bindView(camera, cueBallOf) {
     if (drag.btn === 2) {
       const cue = cueBallOf();
       detachToOrbit(cue);
-      orbit.yaw -= (e.clientX - drag.x) * 0.0052;
-      orbit.pitch = CLAMP(orbit.pitch + (e.clientY - drag.y) * 0.0045, 0.05, 1.45);
-      drag.x = e.clientX;
-      drag.y = e.clientY;
+      orbit.yaw -= dx * 0.0052;
+      orbit.pitch = CLAMP(orbit.pitch + dy * 0.0045, 0.05, 1.45);
       placeCamera(camera, cue);
     }
   });
@@ -2286,6 +2361,7 @@ function boot() {
       if (!play.active) toggleView(camera, cueBallOf);
       return;
     }
+    if (e.key.startsWith('Arrow')) e.preventDefault();   // 方向键调塞盘，别让页面滚
     if (play.active) { held.add(e.code); return; }
 
     // 固定机位 1–5
@@ -2350,7 +2426,8 @@ function boot() {
     CAM, aim, view, aimPose, overheadPose, currentPose, toggleView,
     orbit, PRESETS, applyPreset, detachToOrbit,
     CUE, PULL, AIM, powerFromPull, applyAimDelta, charge, held, poseCue, shotFromAim,
-    spinFromDisc, tipOffsetMm, squirtAngle, shotDirection, aimLines, refreshHud, bindSpinPad,
+    spinFromDisc, tipOffsetMm, clampSpin, squirtAngle, shotDirection, aimLines, refreshHud, bindSpinPad, paintSpinPad,
+    updateAimKeys, updateCue, updateAimLines, placeCamera,
     aids, toggleAidLine, firstHitDistance,
     test: runSuite,
   };
