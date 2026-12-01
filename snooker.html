@@ -102,7 +102,7 @@
     <div>击球点 <b id="spinreadout">中杆</b></div>
   </div>
 </div>
-<div id="hint">鼠标瞄准（Shift 细调） · 左键后拉蓄力，松手出杆 · 右键拖拽环绕 · 1–5 机位 · C 回杆后 · 空格俯视 · 滚轮抬杆 · Ctrl/⌘+滚轮 远近 · 方向键调塞盘 · L 辅助线 · R 复位 · 点画面锁定鼠标，<b>Esc</b> 解锁 · <a href="?test">?test</a></div>
+<div id="hint">鼠标瞄准（Shift 细调） · 左键后拉蓄力，松手出杆 · 右键拖拽环绕（绕母球） · F 换环绕中心 · 1–5 机位 · C 回杆后 · 空格俯视 · 滚轮抬杆 · Ctrl/⌘+滚轮 远近 · 方向键调塞盘 · L 辅助线 · R 复位 · 点画面锁定鼠标，<b>Esc</b> 解锁 · <a href="?test">?test</a></div>
 <div id="boot"><span>正在搭台</span><span class="err" id="boot-err"></span></div>
 <div id="crosshair"></div>
 <div id="toast"></div>
@@ -978,6 +978,39 @@ testCase('加塞让出球方向偏离杆指方向，且随侧塞单调', () => {
   near(Math.atan2(straight.z, straight.x), 0.4, 1e-12, '不加塞时应与杆指完全重合');
 });
 
+testCase('切换环绕中心不跳画面：换中心前后眼睛位置严格不变', () => {
+  const cue = { x: -1247.5, z: 0 };
+  const saved = { mode: view.mode, preset: view.preset, pull: view.pull, orbit: { ...orbit, target: { ...orbit.target } } };
+
+  // 从全台俯视（绕台面中心）开始
+  applyPreset('2');
+  const before = currentPose(cue);
+
+  // 拖右键：应改绕母球，但眼睛不能动
+  retargetOrbit({ x: cue.x, y: BALL_R, z: cue.z });
+  orbit.focusCue = true;
+  const after = currentPose(cue);
+
+  near(after.eye.x, before.eye.x, 1e-6, '换中心后眼睛 x 不该动');
+  near(after.eye.y, before.eye.y, 1e-6, '换中心后眼睛 y 不该动');
+  near(after.eye.z, before.eye.z, 1e-6, '换中心后眼睛 z 不该动');
+  near(after.target.x, cue.x, 1e-6, '注视点应变成母球');
+  near(after.target.z, cue.z, 1e-6, '注视点应变成母球');
+
+  // F 切回台面中心，同样不能跳
+  const eyeBeforeSwap = currentPose(cue).eye;
+  orbit.focusCue = false;
+  retargetOrbit({ x: 0, y: 0, z: 0 });
+  const swapped = currentPose(cue);
+  near(Math.hypot(swapped.eye.x - eyeBeforeSwap.x, swapped.eye.y - eyeBeforeSwap.y, swapped.eye.z - eyeBeforeSwap.z), 0, 1e-6, '切回台面中心也不该跳');
+
+  // 还原现场
+  view.mode = saved.mode;
+  view.preset = saved.preset;
+  view.pull = saved.pull;
+  Object.assign(orbit, saved.orbit);
+});
+
 /* ── 物理内核：只断言行为，不断言摩擦系数的具体数值 ── */
 
 /** 用简写摆位造一张测试台 */
@@ -1673,6 +1706,36 @@ function applyPreset(key) {
   return true;
 }
 
+/** 把环绕中心换成新目标，但保持眼睛位置严格不变（画面零跳动）。
+    做法：先按旧参数算出当前眼睛，再以新中心反解 yaw/pitch/dist。 */
+function retargetOrbit(target) {
+  const eye = overheadPose({ yaw: orbit.yaw, pitch: orbit.pitch, dist: orbit.dist, target: orbit.target }).eye;
+  const dx = eye.x - target.x;
+  const dy = eye.y - target.y;
+  const dz = eye.z - target.z;
+  const dist = Math.hypot(dx, dy, dz) || 1;
+  orbit.yaw = Math.atan2(dz, dx);
+  orbit.pitch = Math.asin(CLAMP(dy / dist, -1, 1));
+  orbit.dist = dist;
+  orbit.target = { ...target };
+}
+
+/** `F`：环绕中心在母球与台面中心之间切（保住"斜着俯瞰全台"这个用法） */
+function toggleOrbitFocus(cue) {
+  if (view.mode !== 'orbit') {
+    detachToOrbit(cue);
+    return orbit.focusCue;
+  }
+  if (orbit.focusCue) {
+    retargetOrbit({ x: 0, y: 0, z: 0 });
+    orbit.focusCue = false;
+  } else {
+    retargetOrbit({ x: cue.x, y: BALL_R, z: cue.z });
+    orbit.focusCue = true;
+  }
+  return orbit.focusCue;
+}
+
 /** 从“杆后跟随”无缝脱开成自由环绕：用当前机位反解球面参数，画面不跳。 */
 function detachToOrbit(cue) {
   if (view.mode === 'orbit' || !cue) return;
@@ -2123,10 +2186,16 @@ function bindView(camera, cueBallOf) {
       return;
     }
 
-    // 右键：环绕。从“杆后跟随”拉起来时反解球面参数，画面不跳，环绕中心锁在母球上。
+    // 右键：环绕。从“杆后跟随”拉起来时反解球面参数，画面不跳。
+    // 环绕中心统一改到母球（机位 2/3/4 原本绕台面中心，同一个手势两种行为很别扭），
+    // 但换中心时眼睛位置不变，所以画面不会跳。想绕台面看全局就按 F。
     if (drag.btn === 2) {
       const cue = cueBallOf();
       detachToOrbit(cue);
+      if (!orbit.focusCue && cue) {
+        retargetOrbit({ x: cue.x, y: BALL_R, z: cue.z });
+        orbit.focusCue = true;
+      }
       orbit.yaw -= dx * 0.0052;
       orbit.pitch = CLAMP(orbit.pitch + dy * 0.0045, 0.05, 1.45);
       placeCamera(camera, cue);
@@ -2383,6 +2452,13 @@ function boot() {
       toast(toggleAidLine() ? '辅助线：开' : '辅助线：关');
       return;
     }
+    // F 环绕中心（母球 / 台面）
+    if (e.key === 'f' || e.key === 'F') {
+      const onCue = toggleOrbitFocus(cueBallOf());
+      placeCamera(camera, cueBallOf());
+      toast(onCue ? '环绕中心：母球' : '环绕中心：台面');
+      return;
+    }
     if (e.key === 'r' || e.key === 'R') {
       resetTable(ballMeshes);
       return;
@@ -2424,7 +2500,7 @@ function boot() {
     scene, camera, orbit, renderer, ballMeshes, cueGroup,
     tableBalls, play, startShot, resetTable,
     CAM, aim, view, aimPose, overheadPose, currentPose, toggleView,
-    orbit, PRESETS, applyPreset, detachToOrbit,
+    orbit, PRESETS, applyPreset, detachToOrbit, retargetOrbit, toggleOrbitFocus,
     CUE, PULL, AIM, powerFromPull, applyAimDelta, charge, held, poseCue, shotFromAim,
     spinFromDisc, tipOffsetMm, clampSpin, squirtAngle, shotDirection, aimLines, refreshHud, bindSpinPad, paintSpinPad,
     updateAimKeys, updateCue, updateAimLines, placeCamera,
