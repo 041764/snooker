@@ -1027,7 +1027,7 @@ function touchingBallOn(layout, f) {
   for (const b of layout) {
     if (b.id === 'cue' || b.onTable === false) continue;
     if (!isOn(f, b.id)) continue;
-    if (Math.abs(Math.hypot(b.x - cue.x, b.z - cue.z) - T.ballDiameter) <= 1.5) return b.id;
+    if (Math.abs(Math.hypot(b.x - cue.x, b.z - cue.z) - T.ballDiameter) <= 0.6) return b.id;
   }
   return null;
 }
@@ -1052,6 +1052,12 @@ function applyShotResult(frame, res, layout) {
 
   const wasHandInHand = f.handInHand;
   const touching = touchingBallOn(layout, f);          // 开杆前母球是否贴目标球
+
+  /* 贴球规则（WPBSA）：母球贴着目标球时，**把母球打走就算已经碰到那颗球** ——
+     即使此后什么都没碰到也不算空杆/ Miss；但若推动了那颗球就是犯规。
+     所以下面判定“有没有碰到球”时，要先把贴球当成已接触。 */
+  const movedTouching = !!touching && first === touching;
+  const effectiveFirst = first || (touching ? touching : null);
   f.handInHand = false;                                 // 手中球只管一杆
   // 注意：f.freeBall 不能在这里清 —— 它管的就是**这一杆**，清得太早就白给了。
 
@@ -1061,21 +1067,21 @@ function applyShotResult(frame, res, layout) {
 
   if (cuePotted) reason = '母球落袋';
   else if (offTable.length) reason = `${labelOf(offTable[0])}掉出台面`;
-  else if (!first) reason = '空杆：没碰到任何球';
-  else if (touching && first === touching) reason = `贴球时推动了${labelOf(touching)}`;
-  else if (wasHandInHand && layout) {
+  else if (movedTouching) reason = `贴球时推动了${labelOf(touching)}`;
+  else if (!effectiveFirst) reason = '空杆：没碰到任何球';
+  else if (wasHandInHand && layout && first) {
     const fb = layout.find(b => b.id === first);
     if (fb && inD(fb.x, fb.z)) reason = `手中球时不能直接打 D 区内的${labelOf(first)}`;
     else if (!isOn(f, first)) reason = `先碰到${labelOf(first)}（目标是${onLabel(f)}）`;
-  } else if (!isOn(f, first)) reason = `先碰到${labelOf(first)}（目标是${onLabel(f)}）`;
+  } else if (!isOn(f, effectiveFirst)) reason = `先碰到${labelOf(effectiveFirst)}（目标是${onLabel(f)}）`;
   else {
     const bad = balls.find(id => !isOn(f, id));
     if (bad) reason = `打进${labelOf(bad)}（目标是${onLabel(f)}）`;
   }
 
   if (reason) {
-    penalty = Math.max(MIN_FOUL, onValueForFoul(f, first));
-    if (first && !isOn(f, first)) penalty = Math.max(penalty, valueOf(first));
+    penalty = Math.max(MIN_FOUL, onValueForFoul(f, effectiveFirst));
+    if (effectiveFirst && !isOn(f, effectiveFirst)) penalty = Math.max(penalty, valueOf(effectiveFirst));
     for (const id of balls) if (!isOn(f, id)) penalty = Math.max(penalty, valueOf(id));
     for (const id of offTable) penalty = Math.max(penalty, valueOf(id));
 
@@ -1196,16 +1202,23 @@ function near(actual, expected, eps, msg) {
   }
 }
 function runSuite() {
+  // 用例会改全局状态（球位、会话、设置），跑完必须整体还原 ——
+  // 否则 runSuite() 每次加载都跑一遍，会把红球堆搬得七零八落。
+  const restore = typeof snapshotGlobals === 'function' ? snapshotGlobals() : null;
   suite.passed = 0; suite.failed = 0; suite.results = [];
-  for (const c of suite.cases) {
-    try {
-      c.fn();
-      suite.passed++;
-      suite.results.push({ name: c.name, ok: true });
-    } catch (err) {
-      suite.failed++;
-      suite.results.push({ name: c.name, ok: false, err: err.message });
+  try {
+    for (const c of suite.cases) {
+      try {
+        c.fn();
+        suite.passed++;
+        suite.results.push({ name: c.name, ok: true });
+      } catch (err) {
+        suite.failed++;
+        suite.results.push({ name: c.name, ok: false, err: err.message });
+      }
     }
+  } finally {
+    if (restore && typeof restoreGlobals === 'function') restoreGlobals(restore);
   }
   return suite;
 }
@@ -1975,6 +1988,14 @@ testCase('贴球：推动了相贴的目标球算犯规，往反方向打不算'
   const good = applyShotResult(f, shotOf({ first: 'red-1' }), layout);
   eq(good.frame.players[1].score, 0, '往反方向打别的红球不该犯规');
   ok(!good.events.some(e => e.type === 'foul'), '不该有犯规事件');
+
+  // 关键：贴球时把母球打走，即使此后什么都没碰到，也不算空杆
+  // （规则上“贴球”本身就已经接触了那颗目标球）
+  const away = applyShotResult(f, shotOf({ first: null }), layout);
+  const awayFoul = away.events.find(e => e.type === 'foul');
+  ok(!awayFoul, `贴球打走不该判空杆，实际：${awayFoul ? awayFoul.reason : ''}`);
+  eq(away.frame.turn, 1, '打走没进球 → 正常换手');
+  eq(isMissShot(f, shotOf({ first: null }), layout), false, '贴球打走也不算 Miss');
 });
 
 /* ── 票 8：Miss 与热座对局 ── */
@@ -3833,6 +3854,8 @@ function isMissShot(frameBefore, res, layout) {
   if (!res || res.firstContact) return false;
   const cue = layout && layout.find(b => b.id === 'cue');
   if (!cue) return false;
+  // 贴球时把母球打走 = 已经碰到那颗球，不算空杆 / Miss
+  if (touchingBallOn(layout, frameBefore)) return false;
   return hasDirectPath(cue, layout, id => isOn(frameBefore, id));
 }
 
@@ -4011,6 +4034,51 @@ function refreshNotice() {
   }
   el.textContent = msg;
   el.classList.toggle('show', !!msg);
+}
+
+/** 全局可变态的快照与还原（自测套件用：跑完不能留下任何副作用） */
+function snapshotGlobals() {
+  return {
+    balls: tableBalls.map(b => ({ ...b })),
+    mode: game.mode,
+    frame: cloneFrame(game.frame),
+    best: game.best,
+    snapshot: game.snapshot,
+    fouls: game.fouls.slice(),
+    missCount: game.missCount.slice(),
+    difficulty: settings.difficulty,
+    aidLevel: aids.level,
+    placingCue,
+    playLast: play.last,
+    scorecard: scorecardShown(),
+    prompt: promptShown(),
+  };
+}
+
+function restoreGlobals(s) {
+  if (!s) return;
+  for (const b of tableBalls) {
+    const o = s.balls.find(x => x.id === b.id);
+    if (!o) continue;
+    b.x = o.x;
+    b.z = o.z;
+    b.onTable = o.onTable;
+  }
+  game.mode = s.mode;
+  game.frame = s.frame;
+  game.best = s.best;
+  game.snapshot = s.snapshot;
+  game.fouls = s.fouls;
+  game.missCount = s.missCount;
+  settings.difficulty = s.difficulty;
+  aids.level = s.aidLevel;
+  placingCue = s.placingCue;
+  play.last = s.playLast;
+  if (!s.scorecard) hideScorecard();
+  if (!s.prompt) hidePrompt();
+  placeMeshes(scene3d.ballMeshes);
+  refreshScore();
+  refreshNotice();
 }
 
 /** 计分条：练习看单杆/最佳/红球；热座看双方分数与轮到谁 */
@@ -4570,7 +4638,7 @@ function boot() {
     startReplay, replaySpeedFor, replayLimitSec, stats, statSummary, resetStats, markReady,
     quality, adaptQuality, initQuality,
     DIFFICULTY, settings, difficultyOf, cycleDifficulty, aids, aidLabel, firstHit,
-    store,
+    store, snapshotGlobals, restoreGlobals,
     snapshotPractice, spotFree, withTable,
     inD, clampToD, touchingBallOn, isSnookered, hasDirectPath, placeCueBallAt, beginPlaceCueBall,
     cancelPlaceCueBall, refreshNotice,
