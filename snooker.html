@@ -51,6 +51,15 @@
   #score .best b { color: #7bd8ff; }
   #score .mode { color: #4d5d6a; }
 
+  /* 状态提示：手中球 / 自由球 / 贴球 */
+  #notice {
+    position: fixed; left: 18px; top: 52px; max-width: 60vw;
+    padding: 5px 11px; border-radius: 5px; font-size: 12px; letter-spacing: .03em;
+    color: #ffe2a8; background: rgba(46,36,14,.86); border: 1px solid #6a5620;
+    opacity: 0; transition: opacity .16s ease; pointer-events: none; z-index: 3;
+  }
+  #notice.show { opacity: 1; }
+
   /* 力量条：和塞盘同高，从下往上长 */
   #powerbar {
     position: relative; width: 15px; height: 96px; border-radius: 4px;
@@ -176,6 +185,7 @@
   <span class="best">最佳 <b id="bestval">0</b></span>
   <span id="redsval">红球 15</span>
 </div>
+<div id="notice"></div>
 <div id="gauge">
   <div class="track"></div>
   <div class="fill"></div>
@@ -804,6 +814,7 @@ function cloneFrame(f) {
 function isOn(f, id) {
   const k = ballKind(id);
   if (!k || k === 'cue') return false;
+  if (f.freeBall) return true;                      // 自由球：这一杆任何球都算目标球
   if (f.ballOn === 'red') return k === 'red';
   if (f.ballOn === 'colour') return k !== 'red';    // 红球阶段打完红后的任意彩球
   return k === f.ballOn;
@@ -841,10 +852,73 @@ function onValueForFoul(f, first) {
   return BALL_VALUE[f.ballOn] || 0;
 }
 
+/* ── 几何判定：D 区、遮挡、贴球（票 7） ──
+   裁判要判这三条，就必须知道球的**位置**。所以 applyShotResult 多了一个可选的
+   layout 参数（出杆前的球位），仍然是纯数据，不碰物理也不碰渲染。 */
+
+/** 球心是否在 D 区内（含边界） */
+function inD(x, z) {
+  return x <= BAULK_X + 1e-9 && Math.hypot(x - BAULK_X, z) <= T.dRadius + 1e-9;
+}
+
+/** 线段 a→b 是否被某颗球挡住（球心到线段距离 < 球径就算挡住） */
+function pathBlocked(a, b, balls, ignoreIds) {
+  const dx = b.x - a.x, dz = b.z - a.z;
+  const len2 = dx * dx + dz * dz;
+  if (len2 < 1e-9) return false;
+  for (const ball of balls) {
+    if (ball.onTable === false) continue;
+    if (ignoreIds.indexOf(ball.id) >= 0) continue;
+    const t = ((ball.x - a.x) * dx + (ball.z - a.z) * dz) / len2;
+    if (t <= 0 || t >= 1) continue;
+    const px = a.x + dx * t, pz = a.z + dz * t;
+    if (Math.hypot(ball.x - px, ball.z - pz) < T.ballDiameter - 1e-9) return true;
+  }
+  return false;
+}
+
+/** 从 cue 能不能直接打到任意一颗目标球（取中心 + 两侧擦边三条线） */
+function hasDirectPath(cue, balls, isTarget) {
+  const side = BALL_R * 0.92;
+  for (const b of balls) {
+    if (b.onTable === false || !isTarget(b.id)) continue;
+    const dx = b.x - cue.x, dz = b.z - cue.z;
+    const len = Math.hypot(dx, dz) || 1;
+    const px = (-dz / len) * side, pz = (dx / len) * side;
+    const aims = [
+      { x: b.x, z: b.z },
+      { x: b.x + px, z: b.z + pz },
+      { x: b.x - px, z: b.z - pz },
+    ];
+    if (aims.some(a => !pathBlocked(cue, a, balls, [cue.id || 'cue', b.id]))) return true;
+  }
+  return false;
+}
+
+/** 母球是否被完全遮挡（自由球的判定） */
+function isSnookered(f, cue, balls) {
+  if (!cue) return false;
+  return !hasDirectPath(cue, balls, id => isOn(f, id));
+}
+
+/** 母球是否与某颗目标球相贴（球心距 = 球径）。返回那颗球的 id。 */
+function touchingBallOn(layout, f) {
+  if (!layout) return null;
+  const cue = layout.find(b => b.id === 'cue');
+  if (!cue) return null;
+  for (const b of layout) {
+    if (b.id === 'cue' || b.onTable === false) continue;
+    if (!isOn(f, b.id)) continue;
+    if (Math.abs(Math.hypot(b.x - cue.x, b.z - cue.z) - T.ballDiameter) <= 1.5) return b.id;
+  }
+  return null;
+}
+
 /* ── 裁判唯一入口 ──
    frame: 旧状态（不会被修改）
-   res:   物理层产出的 shotResult（见 SPEC 的“核心接缝”） */
-function applyShotResult(frame, res) {
+   res:   物理层产出的 shotResult（见 SPEC 的“核心接缝”）
+   layout: 可选，出杆前的球位 [{ id, x, z, onTable }]。没有它就不判贴球与手中球方向。 */
+function applyShotResult(frame, res, layout) {
   const f = cloneFrame(frame);
   const events = [];
   const from = f.turn;
@@ -858,7 +932,10 @@ function applyShotResult(frame, res) {
   const balls = potted.filter(id => id !== 'cue');
   const offTable = (r.offTable || []).slice();
 
-  f.handInHand = false;                             // 手中球只管一杆，先清掉
+  const wasHandInHand = f.handInHand;
+  const touching = touchingBallOn(layout, f);          // 开杆前母球是否贴目标球
+  f.handInHand = false;                                 // 手中球只管一杆
+  // 注意：f.freeBall 不能在这里清 —— 它管的就是**这一杆**，清得太早就白给了。
 
   /* ── 1. 判犯规 ── */
   let reason = null;
@@ -867,7 +944,12 @@ function applyShotResult(frame, res) {
   if (cuePotted) reason = '母球落袋';
   else if (offTable.length) reason = `${labelOf(offTable[0])}掉出台面`;
   else if (!first) reason = '空杆：没碰到任何球';
-  else if (!isOn(f, first)) reason = `先碰到${labelOf(first)}（目标是${onLabel(f)}）`;
+  else if (touching && first === touching) reason = `贴球时推动了${labelOf(touching)}`;
+  else if (wasHandInHand && layout) {
+    const fb = layout.find(b => b.id === first);
+    if (fb && inD(fb.x, fb.z)) reason = `手中球时不能直接打 D 区内的${labelOf(first)}`;
+    else if (!isOn(f, first)) reason = `先碰到${labelOf(first)}（目标是${onLabel(f)}）`;
+  } else if (!isOn(f, first)) reason = `先碰到${labelOf(first)}（目标是${onLabel(f)}）`;
   else {
     const bad = balls.find(id => !isOn(f, id));
     if (bad) reason = `打进${labelOf(bad)}（目标是${onLabel(f)}）`;
@@ -895,6 +977,19 @@ function applyShotResult(frame, res) {
     events.push({ type: 'turn', player: f.turn });
     if (f.handInHand) events.push({ type: 'handInHand', player: f.turn });
     resetBallOn(f);
+
+    // 自由球：犯规后母球被完全遮挡、且手里也没有球
+    f.freeBall = false;
+    const cueFinal = !cuePotted && r.finalPositions ? r.finalPositions.cue : null;
+    if (cueFinal) {
+      const at = Object.keys(r.finalPositions).map(id => ({
+        id, x: r.finalPositions[id].x, z: r.finalPositions[id].z, onTable: true,
+      }));
+      if (isSnookered(f, { id: 'cue', x: cueFinal.x, z: cueFinal.z }, at)) {
+        f.freeBall = true;
+        events.push({ type: 'freeBall', player: f.turn });
+      }
+    }
     return { frame: f, events };
   }
 
@@ -902,16 +997,37 @@ function applyShotResult(frame, res) {
   if (balls.length === 0) {
     me.break = 0;
     f.turn = 1 - f.turn;
+    f.freeBall = false;
     events.push({ type: 'turn', player: f.turn });
     resetBallOn(f);
     return { frame: f, events };
   }
 
-  /* ── 3. 合法进球 ── */
-  const scored = balls.reduce((sum, id) => sum + valueOf(id), 0);
+  /* ── 3. 合法进球（含自由球）── */
+  const scored = balls.reduce((sum, id) => sum + (f.freeBall ? onValueForFoul(f, id) : valueOf(id)), 0);
   me.score += scored;
   me.break += scored;
-  events.push({ type: 'pot', player: from, potted: balls.slice(), points: scored });
+  events.push({ type: 'pot', player: from, potted: balls.slice(), points: scored, freeBall: f.freeBall });
+
+  if (f.freeBall) {
+    // 自由球：按目标球计分；若打进的彩球不是真正的目标球，摆回去；红球数不变
+    const realOn = f.ballOn === 'colour' ? null : f.ballOn;
+    for (const id of balls) {
+      const k = ballKind(id);
+      if (k !== 'red' && k !== realOn) {
+        if (!f.pendingRespot.includes(k)) { f.pendingRespot.push(k); events.push({ type: 'respot', ballId: k }); }
+      }
+    }
+    if (f.ballOn === 'red') f.ballOn = 'colour';
+    else if (f.ballOn === 'colour') { if (f.redsLeft > 0) f.ballOn = 'red'; else resetBallOn(f); }
+    else {
+      f.coloursOn = f.coloursOn.filter(c => c !== f.ballOn);
+      f.ballOn = lowestColourOn(f);
+      if (!f.ballOn) { f.phase = 'over'; f.over = true; f.winner = from; events.push({ type: 'frameOver', winner: from }); }
+    }
+    f.freeBall = false;
+    return { frame: f, events };
+  }
 
   const redsPotted = balls.filter(id => ballKind(id) === 'red').length;
   const coloursPotted = balls.filter(id => ballKind(id) !== 'red');
@@ -941,6 +1057,7 @@ function applyShotResult(frame, res) {
     }
   }
 
+  f.freeBall = false;
   return { frame: f, events };
 }
 
@@ -1660,6 +1777,86 @@ testCase('打进的彩球会被摆回台面（练习闭环的前提）', () => {
     eq(practice.frame.pendingRespot.length, 0, '待重摆清单应清空');
   });
   practice.frame = savedFrame;
+});
+
+/* ── 票 7：手中球 / 自由球 / 贴球 ── */
+
+testCase('手中球：只能放 D 区内，且不能直接打 D 区内的球', () => {
+  // ① 夹取
+  const keep = clampToD(BAULK_X - 100, 0);
+  near(keep.x, BAULK_X - 100, 1e-9, 'D 区内的点应原样保留');
+
+  const far = clampToD(-5000, 0);
+  ok(inD(far.x, far.z), '越界的点应被夹回 D 区');
+  near(Math.hypot(far.x - BAULK_X, far.z), T.dRadius - BALL_R, 1e-9, '应夹在 D 区边界内一个球径');
+
+  const beyond = clampToD(BAULK_X + 300, 0);
+  ok(beyond.x <= BAULK_X, '不能放到 baulk 线前方');
+  ok(inD(beyond.x, beyond.z), '夹完后仍应在 D 区内');
+
+  // ② 手中球时先碰 D 区内的球 → 犯规（即使那颗球本来是 Ball on）
+  const layout = [
+    { id: 'cue', x: -1300, z: 0, onTable: true },
+    { id: 'yellow', x: -1100, z: 0, onTable: true },   // 在 D 区内
+  ];
+  ok(inD(-1100, 0), '测试前提：黄球位置确实在 D 区内');
+
+  const f = { ...newFrame(), redsLeft: 0, phase: 'colours', ballOn: 'yellow', handInHand: true };
+  const bad = applyShotResult(f, shotOf({ first: 'yellow' }), layout);
+  const reason = (bad.events.find(e => e.type === 'foul') || {}).reason || '';
+  ok(reason.includes('D 区'), `手中球直接打 D 区内的球应犯规，实际原因：${reason || '（无）'}`);
+});
+
+testCase('自由球：犯规后母球被完全遮挡才判，否则不判', () => {
+  const shotWith = finalPositions => ({
+    shot: {}, firstContact: 'blue', cushionContacts: [], potted: [], offTable: [],
+    finalPositions, durationMs: 0,
+  });
+
+  // 红球目标，粉球正中挡在母球与红球之间 → 自由球
+  const blocked = shotWith({
+    cue: { x: -800, z: 0 },
+    pink: { x: -400, z: 0 },
+    'red-0': { x: 0, z: 0 },
+  });
+  const r1 = applyShotResult(newFrame(), blocked);
+  eq(r1.frame.freeBall, true, '被完全遮挡应判自由球');
+  ok(r1.events.some(e => e.type === 'freeBall'), '应有自由球事件');
+
+  // 同一条线但红球错开 → 打得到，不判自由球
+  const clear = shotWith({
+    cue: { x: -800, z: 0 },
+    pink: { x: -400, z: 600 },
+    'red-0': { x: 0, z: 0 },
+  });
+  const r2 = applyShotResult(newFrame(), clear);
+  eq(r2.frame.freeBall, false, '能直接打到就不该判自由球');
+
+  // 自由球时打非目标球不算犯规，且按目标球计分
+  const f = { ...newFrame(), freeBall: true };
+  const r3 = applyShotResult(f, { shot: {}, firstContact: 'blue', cushionContacts: [], potted: ['blue'], offTable: [], finalPositions: {}, durationMs: 0 });
+  eq(r3.frame.players[0].score, 1, '自由球打进蓝球应按目标红球值记 1 分');
+  ok(r3.frame.pendingRespot.includes('blue'), '蓝球应被摆回');
+  eq(r3.frame.turn, 0, '不犯规应继续');
+});
+
+testCase('贴球：推动了相贴的目标球算犯规，往反方向打不算', () => {
+  const layout = [
+    { id: 'cue', x: -100, z: 0, onTable: true },
+    { id: 'red-0', x: -100 + T.ballDiameter, z: 0, onTable: true },
+    { id: 'red-1', x: 400, z: 0, onTable: true },
+  ];
+  const f = newFrame();
+  eq(touchingBallOn(layout, f), 'red-0', '应识别出母球贴着红球');
+
+  const bad = applyShotResult(f, shotOf({ first: 'red-0' }), layout);
+  const reason = (bad.events.find(e => e.type === 'foul') || {}).reason || '';
+  ok(reason.includes('贴球'), `推了贴球应犯规，实际原因：${reason || '（无）'}`);
+  ok(bad.frame.players[1].score >= 4, '贴球犯规应罚分');
+
+  const good = applyShotResult(f, shotOf({ first: 'red-1' }), layout);
+  eq(good.frame.players[1].score, 0, '往反方向打别的红球不该犯规');
+  ok(!good.events.some(e => e.type === 'foul'), '不该有犯规事件');
 });
 
 /* ── 物理内核：只断言行为，不断言摩擦系数的具体数值 ── */
@@ -2863,6 +3060,7 @@ function bindView(camera, cueBallOf) {
 
   canvas.addEventListener('pointerdown', e => {
     if (play.active) return;
+    if (placingCue) return;                        // 摆母球时不拉杆
     // 开始出杆就回到杆线：杆法只能沿着杆判断，侧看开枪必然是错的。
     if (e.button === 0 && view.mode === 'orbit') {
       returnToFollow();
@@ -2883,6 +3081,7 @@ function bindView(camera, cueBallOf) {
 
   canvas.addEventListener('pointermove', e => {
     if (play.active) return;
+    if (placingCue) return;
     const dx = e.movementX || 0;
     const dy = e.movementY || 0;
 
@@ -2924,6 +3123,7 @@ function bindView(camera, cueBallOf) {
   });
 
   const release = e => {
+    if (placingCue) return;                        // 摆母球时不发杆
     const wasCharging = charge.active && drag.btn === 0;
     if (e.pointerId !== undefined && canvas.hasPointerCapture(e.pointerId)) {
       canvas.releasePointerCapture(e.pointerId);
@@ -3191,7 +3391,7 @@ function onShotSettled(res) {
   if (!practice.active || !res) return;
 
   const breakBefore = practice.frame.players[0].break;
-  const { frame, events } = applyShotResult(practice.frame, res);
+  const { frame, events } = applyShotResult(practice.frame, res, practice.snapshot ? practice.snapshot.balls : null);
   practice.frame = frame;
   practice.shots++;
 
@@ -3243,6 +3443,63 @@ const scorecardShown = () => {
   const card = document.getElementById('scorecard');
   return !!card && card.classList.contains('show');
 };
+
+/** 把任意点夹到 D 区内（球心最多到 D 半径减一个球径） */
+function clampToD(x, z) {
+  let dx = Math.min(0, x - BAULK_X);              // 必须在 baulk 线后侧
+  let dz = z;
+  const lim = T.dRadius - BALL_R;
+  const d = Math.hypot(dx, dz);
+  if (d > lim && d > 1e-9) {
+    dx = (dx / d) * lim;
+    dz = (dz / d) * lim;
+  }
+  return { x: BAULK_X + dx, z: dz };
+}
+
+/** 手中球：把母球放到 D 区内。越界会被夹回，与其他球重叠则拒绝。 */
+function placeCueBallAt(x, z) {
+  const cue = tableBalls.find(b => b.id === 'cue');
+  if (!cue) return false;
+  const p = clampToD(x, z);
+  if (!spotFree(p.x, p.z, 'cue')) return false;
+  cue.x = p.x;
+  cue.z = p.z;
+  cue.onTable = true;
+  placeMeshes(scene3d.ballMeshes);
+  return true;
+}
+
+/** 进入“摆母球”状态（H 键；摆完这一杆就按手中球算） */
+let placingCue = false;
+function beginPlaceCueBall() {
+  if (play.active) return false;
+  placingCue = true;
+  practice.frame.handInHand = true;
+  refreshNotice();
+  return true;
+}
+
+function cancelPlaceCueBall() {
+  placingCue = false;
+  refreshNotice();
+}
+
+/** 左上角的状态提示：手中球 / 自由球 / 贴球 */
+function refreshNotice() {
+  const el = document.getElementById('notice');
+  if (!el) return;
+  let msg = '';
+  if (placingCue) msg = '手中球：点击 D 区放下母球（右键取消）';
+  else if (practice.frame.freeBall) msg = '自由球：这一杆任何球都算目标球';
+  else if (practice.frame.handInHand) msg = '手中球：下一杆从 D 区开球';
+  else {
+    const t = touchingBallOn(tableBalls, practice.frame);
+    if (t) msg = `贴球：母球贴着${labelOf(t)}，必须往反方向打`;
+  }
+  el.textContent = msg;
+  el.classList.toggle('show', !!msg);
+}
 
 /** 计分条：单杆 / 最佳 / 剩余红球 */
 function refreshScore() {
@@ -3330,6 +3587,26 @@ function boot() {
   }
 
   bindView(camera, cueBallOf);
+
+  /* 手中球（H）：点画面在 D 区内放下母球 */
+  const raycaster = new THREE.Raycaster();
+  const tablePlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -m(BALL_R));
+  const hitPoint = new THREE.Vector3();
+
+  canvas.addEventListener('pointerup', e => {
+    if (!placingCue || play.active) return;
+    if (e.button !== 0) { cancelPlaceCueBall(); return; }   // 右键取消
+    const rect = canvas.getBoundingClientRect();
+    const ndc = new THREE.Vector2(
+      ((e.clientX - rect.left) / rect.width) * 2 - 1,
+      -((e.clientY - rect.top) / rect.height) * 2 + 1,
+    );
+    raycaster.setFromCamera(ndc, camera);
+    if (raycaster.ray.intersectPlane(tablePlane, hitPoint)) {
+      if (!placeCueBallAt(hitPoint.x / U, hitPoint.z / U)) toast('那个位置放不下');
+    }
+    cancelPlaceCueBall();
+  });
   bindSpinPad();
   refreshHud();
 
@@ -3368,10 +3645,15 @@ function boot() {
       return;
     }
     // F 环绕中心（母球 / 台面）
-    if (e.key === 'f' || e.key === 'F') {
-      const onCue = toggleOrbitFocus(cueBallOf());
+    if (e.key === 'f' || e.key === 'F') {      const onCue = toggleOrbitFocus(cueBallOf());
       placeCamera(camera, cueBallOf());
       toast(onCue ? '环绕中心：母球' : '环绕中心：台面');
+      return;
+    }
+    if (e.key === 'Escape' && placingCue) { cancelPlaceCueBall(); return; }
+    // H 手中球（练习时在 D 区重新摆母球）
+    if (e.key === 'h' || e.key === 'H') {
+      if (beginPlaceCueBall()) toast('点击 D 区放下母球');
       return;
     }
     if (e.key === 'Backspace') {
@@ -3409,6 +3691,7 @@ function boot() {
     syncCamera();
     updateCue(cueGroup, cueBallOf());
     updateAimLines(aimLines, cueBallOf(), tableBalls);
+    refreshNotice();
     renderer.render(scene, camera);
 
     if (firstFrame) {
@@ -3424,8 +3707,10 @@ function boot() {
     practice, respotPosition, respotPendingColours, undoPractice, restartPractice, onShotSettled, refreshScore, scene3d,
     showScorecard, hideScorecard, scorecardShown, SPOT_PRIORITY,
     snapshotPractice, spotFree, withTable,
+    inD, clampToD, touchingBallOn, isSnookered, hasDirectPath, placeCueBallAt, beginPlaceCueBall,
+    cancelPlaceCueBall, refreshNotice,
     scene, camera, orbit, renderer, ballMeshes, cueGroup,
-    tableBalls, play, startShot, resetTable, updatePlayback, settleTable,
+    tableBalls, play, startShot, resetTable, updatePlayback, settleTable, placeMeshes,
     CAM, aim, view, aimPose, overheadPose, currentPose, toggleView,
     orbit, PRESETS, applyPreset, detachToOrbit, retargetOrbit, toggleOrbitFocus, returnToFollow,
     CUE, PULL, AIM, powerFromPull, applyAimDelta, charge, held, poseCue, shotFromAim,
