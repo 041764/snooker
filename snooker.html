@@ -1077,9 +1077,14 @@ function applyShotResult(frame, res, layout) {
   else if (wasHandInHand && layout && first) {
     const fb = layout.find(b => b.id === first);
     if (fb && inD(fb.x, fb.z)) reason = `手中球时不能直接打 D 区内的${labelOf(first)}`;
-    else if (!isOn(f, first)) reason = `先碰到${labelOf(first)}（目标是${onLabel(f)}）`;
-  } else if (!isOn(f, effectiveFirst)) reason = `先碰到${labelOf(effectiveFirst)}（目标是${onLabel(f)}）`;
-  else {
+  }
+
+  // 下面两条必须**独立**检查，不能挂在 else 链上：
+  // 手里有球时的那条分支一旦被走进，就可能把“打进非目标球”整个跳过。
+  if (!reason && effectiveFirst && !isOn(f, effectiveFirst)) {
+    reason = `先碰到${labelOf(effectiveFirst)}（目标是${onLabel(f)}）`;
+  }
+  if (!reason) {
     const bad = balls.find(id => !isOn(f, id));
     if (bad) reason = `打进${labelOf(bad)}（目标是${onLabel(f)}）`;
   }
@@ -1139,7 +1144,7 @@ function applyShotResult(frame, res, layout) {
   events.push({ type: 'pot', player: from, potted: balls.slice(), points: scored, freeBall: f.freeBall });
 
   if (f.freeBall) {
-    // 自由球：按目标球计分；若打进的彩球不是真正的目标球，摆回去；红球数不变
+    // 自由球：按目标球计分；若打进的彩球不是真正的目标球，摆回去
     const realOn = f.ballOn === 'colour' ? null : f.ballOn;
     for (const id of balls) {
       const k = ballKind(id);
@@ -1147,12 +1152,21 @@ function applyShotResult(frame, res, layout) {
         if (!f.pendingRespot.includes(k)) { f.pendingRespot.push(k); events.push({ type: 'respot', ballId: k }); }
       }
     }
+    // 打进的红球照样离台，计数必须跟着走，否则台面红球数与 redsLeft 会漂移
+    const redsPotted2 = balls.filter(id => ballKind(id) === 'red').length;
+    f.redsLeft = Math.max(0, f.redsLeft - redsPotted2);
+
     if (f.ballOn === 'red') f.ballOn = 'colour';
     else if (f.ballOn === 'colour') { if (f.redsLeft > 0) f.ballOn = 'red'; else resetBallOn(f); }
     else {
-      f.coloursOn = f.coloursOn.filter(c => c !== f.ballOn);
-      f.ballOn = lowestColourOn(f);
-      if (!f.ballOn) { f.phase = 'over'; f.over = true; f.winner = from; events.push({ type: 'frameOver', winner: from }); }
+      // 清彩阶段：只有**真正的目标球**被进袋才从序列里移除；
+      // 自由球打进的别颗球已经摆回，球 on 保持不变。
+      const realPotted = balls.some(id => ballKind(id) === f.ballOn);
+      if (realPotted) {
+        f.coloursOn = f.coloursOn.filter(c => c !== f.ballOn);
+        f.ballOn = lowestColourOn(f);
+        if (!f.ballOn) { f.phase = 'over'; f.over = true; f.winner = from; events.push({ type: 'frameOver', winner: from }); }
+      }
     }
     f.freeBall = false;
     return { frame: f, events };
@@ -2159,6 +2173,66 @@ testCase('辅助线档位：无 → 出球线 → +幽灵球 → 无，且记住
   eq(aidLabel(), '关闭', '文案应跟着档位');
   aids.level = saved;
   store.set('aidLevel', saved);
+});
+
+/* ── 交叉审查修掉的回归用例 ── */
+
+testCase('手中球时打进非目标球仍要判犯规，且彩球必须摆回', () => {
+  // 手里有球、先碰红球（合法），却把黑球打进 → 犯规、不得分、黑球摆回
+  const layout = [
+    { id: 'cue', x: -800, z: 0, onTable: true },
+    { id: 'red-0', x: 0, z: 0, onTable: true },
+    { id: 'black', x: 400, z: 0, onTable: true },
+  ];
+  const f = { ...newFrame(), handInHand: true };
+  const r = applyShotResult(f, {
+    shot: {}, firstContact: 'red-0', cushionContacts: [], potted: ['black'], offTable: [],
+    finalPositions: {}, durationMs: 0,
+  }, layout);
+
+  const foul = r.events.find(e => e.type === 'foul');
+  ok(foul, '手里有球时打进非目标球必须判犯规');
+  eq(r.frame.players[0].score, 0, '犯规那杆不得分');
+  eq(r.frame.players[1].score, 7, '罚分取涉及球最高分（黑球 7）');
+  ok(r.frame.pendingRespot.includes('black'), '黑球必须摆回，否则会永久消失');
+});
+
+testCase('自由球打进红球时 redsLeft 必须跟着减', () => {
+  const f = { ...newFrame(), freeBall: true };
+  const r = applyShotResult(f, {
+    shot: {}, firstContact: 'red-3', cushionContacts: [], potted: ['red-3'], offTable: [],
+    finalPositions: {}, durationMs: 0,
+  });
+  eq(r.frame.redsLeft, 14, '红球离台了，计数就得减，否则台面与计数会漂移');
+});
+
+testCase('自由球在清彩阶段打别人的球，不把真目标球从序列里删掉', () => {
+  const f = {
+    ...newFrame(), redsLeft: 0, phase: 'colours', ballOn: 'yellow',
+    coloursOn: COLOUR_ORDER.slice(), freeBall: true,
+  };
+  const r = applyShotResult(f, {
+    shot: {}, firstContact: 'black', cushionContacts: [], potted: ['black'], offTable: [],
+    finalPositions: {}, durationMs: 0,
+  });
+  ok(r.frame.coloursOn.includes('yellow'), '黄球还在台上，不该从清彩序列里被删');
+  eq(r.frame.ballOn, 'yellow', '球 on 应保持黄球');
+  ok(r.frame.pendingRespot.includes('black'), '打进的黑球应摆回');
+});
+
+testCase('局终后不许再出杆（否则比分会被继续改写）', () => {
+  const saved = game.mode;
+  game.mode = 'match';
+  game.frame = { ...newFrame(), over: true, phase: 'over', winner: 0 };
+  game.frame.players[0].score = 60;
+  const before = JSON.stringify(game.frame.players);
+
+  const r = startShot(shotFromAim(0.5));
+  eq(r, null, '局终后 startShot 必须直接返回 null');
+  eq(JSON.stringify(game.frame.players), before, '局终后的比分不该被改动');
+
+  game.mode = saved;
+  game.frame = newFrame();
 });
 
 /* ── 物理内核：只断言行为，不断言摩擦系数的具体数值 ── */
@@ -3428,7 +3502,9 @@ function bindView(camera, cueBallOf) {
 
   canvas.addEventListener('pointerdown', e => {
     if (play.active) return;
-    if (placingCue) return;                        // 摆母球时不拉杆
+    if (placingCue) { drag.btn = -1; return; }     // 摆母球时不拉杆，顺手清掉按键态
+    if (promptShown() || scorecardShown()) return; // 弹层开着时不许出杆
+    
     // 开始出杆就回到杆线：杆法只能沿着杆判断，侧看开枪必然是错的。
     if (e.button === 0 && view.mode === 'orbit') {
       returnToFollow();
@@ -3491,7 +3567,8 @@ function bindView(camera, cueBallOf) {
   });
 
   const release = e => {
-    if (placingCue) return;                        // 摆母球时不发杆
+    if (placingCue) { drag.btn = -1; return; }     // 摆母球时不发杆，顺手清掉按键态
+    if (promptShown() || scorecardShown()) return;
     const wasCharging = charge.active && drag.btn === 0;
     if (e.pointerId !== undefined && canvas.hasPointerCapture(e.pointerId)) {
       canvas.releasePointerCapture(e.pointerId);
@@ -3598,6 +3675,19 @@ function shotFromAim(power) {
 
 function startShot(shot) {
   if (play.active) return null;
+
+  if (game.frame.over) {                          // 局终后不许再打，否则比分会被继续改写
+    toast('本局已结束，按 R 重开一局');
+    return null;
+  }
+  const cueBall = tableBalls.find(b => b.id === 'cue');
+  if (game.frame.handInHand || !cueBall || cueBall.onTable === false) {
+    // 手里有球（或母球已经不在台面上）时必须先把它放下，否则这一杆会空跑到永远
+    beginPlaceCueBall();
+    toast('先点 D 区放下母球');
+    return null;
+  }
+
   snapshotPractice();                 // 撤销快照（练习模式）
   const s = shot || shotFromAim(0);
   aim.power = CLAMP(s.power || 0, 0, 1);
@@ -3924,6 +4014,15 @@ function onShotSettled(res) {
     game.missCount[offender] = 0;                // 碰到了球，连击计数归零
   }
 
+  // 单杆结束（换手或局终）就把最佳值落盘 —— 局终的提前 return 不能把它绕过
+  if (frame.turn !== offender || frame.over) {
+    const done = Math.max(breakBefore, frame.players[offender].break);
+    if (done > game.best) {
+      game.best = done;
+      store.set('bestBreak', game.best);
+    }
+  }
+
   if (frame.over) {
     const w = frame.winner == null ? 0 : frame.winner;
     showScorecard(frame, `清彩完成 · 本局单杆 ${frame.players[w].break}`);
@@ -3950,10 +4049,6 @@ function onShotSettled(res) {
 
   /* ── 练习模式：失误或犯规就结杆重开 ── */
   if (frame.turn !== 0) {
-    if (breakBefore > game.best) {
-      game.best = breakBefore;
-      store.set('bestBreak', game.best);
-    }
     if (foul) toast(`犯规：${foul.reason} · 罚 ${foul.points}`);
     else if (breakBefore > 0) toast(`单杆 ${breakBefore} 分 · 重开`);
     else toast('这一杆没进 · 重开');
@@ -4022,6 +4117,10 @@ function placeCueBallAt(x, z) {
 let placingCue = false;
 function beginPlaceCueBall() {
   if (play.active) return false;
+  charge.active = false;                        // 半按着的拉杆要作废
+  charge.pull = 0;
+  aim.power = 0;
+  updatePowerBar();
   placingCue = true;
   game.frame.handInHand = true;
   refreshNotice();
@@ -4491,6 +4590,11 @@ function boot() {
   canvas.addEventListener('pointerup', e => {
     if (!placingCue || play.active) return;
     if (e.button !== 0) { cancelPlaceCueBall(); return; }   // 右键取消
+    if (document.pointerLockElement === canvas) {
+      // 指针锁定期间 clientX/clientY 是冻结的，点了也不知道点在哪 —— 先解锁
+      toast('按 Esc 解锁后再点 D 区放母球');
+      return;
+    }
     const rect = canvas.getBoundingClientRect();
     const ndc = new THREE.Vector2(
       ((e.clientX - rect.left) / rect.width) * 2 - 1,
