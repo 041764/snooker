@@ -53,6 +53,7 @@
   #score .best b { color: #7bd8ff; }
   #score .up { color: #cfe6f5; }
   #score .up b { color: #7bd8ff; }
+  #score .stat { color: #4d5d6a; font-variant-numeric: tabular-nums; }
 
   /* 通用二选一弹层（Miss 重打、认输确认） */
   #prompt {
@@ -649,7 +650,7 @@ function resolveCushions(b, info) {
     if (vn >= 0) continue;
     if (info) info.cushionContacts.add(b.id);
 
-    const jn = -(1 + PHYS.eCushion) * vn * m;
+    const jn = -(1 + difficultyOf().cushion) * vn * m;
     b.vx += (jn * nx) / m;
     b.vz += (jn * nz) / m;
     pushEvent(info, 'cushion', Math.abs(vn), { id: b.id });
@@ -676,7 +677,7 @@ function checkPockets(bodies, tSec, info, pottedAt) {
       const mo = p.mouth;
       const dx = b.x - mo.x, dz = b.z - mo.z;
       if (dx * mo.out.x + dz * mo.out.z < 0) continue;                       // 还没穿过袋口线
-      if (Math.abs(dx * mo.tangent.x + dz * mo.tangent.z) > mo.halfWidth) continue;  // 从牙缝外擦过
+      if (Math.abs(dx * mo.tangent.x + dz * mo.tangent.z) > mo.halfWidth + difficultyOf().mouthBonus) continue;  // 从牙缝外擦过
       b.onTable = false;
       b.vx = b.vz = b.wx = b.wy = b.wz = 0;
       b.pocket = p.id;
@@ -2024,6 +2025,48 @@ testCase('物理层吐出带时间的碰撞事件（音效的声源）', () => {
   ok(ev && ev.pocket, '落袋事件应带袋口 id');
 });
 
+/* ── 票 10：回放、统计与设置 ── */
+
+testCase('慢镜回放：整段不超过 5 秒真实时间，短杆才慢', () => {
+  for (const ms of [500, 2000, 4800, 9000, 20000]) {
+    const sp = replaySpeedFor(ms);
+    const shown = replayLimitSec(ms) / sp;
+    ok(shown <= 5.001, `${ms}ms 的杆回放要 ${shown.toFixed(1)}s，超过 5s`);
+    ok(sp > 0 && sp <= 1, `回放速度 ${sp} 应该落在 (0, 1]`);
+  }
+  ok(replaySpeedFor(1000) < 1, '短杆应该真的慢下来');
+  ok(replaySpeedFor(20000) === 1, '长杆不该再拉慢，否则看不完');
+});
+
+testCase('袋口宽容度三档：开口递增、顺序循环、可落盘', () => {
+  const saved = settings.difficulty;
+  settings.difficulty = 'real';                    // 从默认档开始，顺序才可预期
+  const order = [];
+  const bonus = {};
+  for (let i = 0; i < 3; i++) {
+    const label = cycleDifficulty();
+    order.push(label);
+    bonus[label] = difficultyOf().mouthBonus;
+  }
+  eq(order.join(','), '标准,休闲,真实', '三档循环顺序');
+  ok(bonus['真实'] < bonus['标准'] && bonus['标准'] < bonus['休闲'], '开口应逐档变宽（真实 < 标准 < 休闲）');
+  ok(DIFFICULTY.real.mouthBonus === 0, '“真实”不该额外宽容');
+  eq(store.get('difficulty', null), 'real', '档位应落盘');
+  settings.difficulty = saved;
+  store.set('difficulty', saved);
+});
+
+testCase('辅助线档位：无 → 出球线 → +幽灵球 → 无，且记住选择', () => {
+  const saved = aids.level;
+  aids.level = 0;
+  eq(toggleAidLine(), 1, '第一档是出球线');
+  eq(toggleAidLine(), 2, '第二档加幽灵球');
+  eq(toggleAidLine(), 0, '第三下关掉');
+  eq(aidLabel(), '关闭', '文案应跟着档位');
+  aids.level = saved;
+  store.set('aidLevel', saved);
+});
+
 /* ── 物理内核：只断言行为，不断言摩擦系数的具体数值 ── */
 
 /** 用简写摆位造一张测试台 */
@@ -2612,7 +2655,7 @@ function buildScene(renderer) {
 
   /* ── squirt 双线（默认隐藏，aim 模式每帧刷新） ── */
   const aimLines = buildAimLines();
-  scene.add(aimLines.axis, aimLines.shot);
+  scene.add(aimLines.axis, aimLines.shot, aimLines.ghost, aimLines.depart);
 
   /* ── 灯光 ── */
   scene.add(new THREE.HemisphereLight(0x223547, 0x05080a, 0.16));
@@ -2953,13 +2996,37 @@ const store = {
   },
 };
 
-const aids = { line: store.get('aidLine', true) };
+const aids = { level: store.get('aidLevel', 1) };   // 0 无 / 1 出球细线 / 2 + 幽灵球
 
-/** 沿 dir 从 cue 出发，第一次碰到球或库边时球心走的距离（mm）。纯函数。 */
-function firstHitDistance(cue, dir, balls) {
+/* ── 袋口宽容度三档（票 10）
+   只影响两件事：袋口有效开口（mouthBonus，mm）与库边弹性。
+   默认真实。 */
+const DIFFICULTY = Object.freeze({
+  real: { label: '真实', mouthBonus: 0, cushion: 0.80 },
+  normal: { label: '标准', mouthBonus: 4, cushion: 0.78 },
+  casual: { label: '休闲', mouthBonus: 8, cushion: 0.74 },
+});
+const DIFFICULTY_ORDER = Object.freeze(['real', 'normal', 'casual']);
+
+const settings = { difficulty: store.get('difficulty', 'real') };
+
+function difficultyOf() {
+  return DIFFICULTY[settings.difficulty] || DIFFICULTY.real;
+}
+
+function cycleDifficulty() {
+  const i = DIFFICULTY_ORDER.indexOf(settings.difficulty);
+  settings.difficulty = DIFFICULTY_ORDER[(i + 1) % DIFFICULTY_ORDER.length];
+  store.set('difficulty', settings.difficulty);
+  return difficultyOf().label;
+}
+
+/** 沿 dir 从 cue 出发，第一个碰到的球或库边。返回 { dist, ballId }。
+    ballId 为 null 表示先碰库边（幽灵球辅助线靠它）。纯函数。 */
+function firstHit(cue, dir, balls) {
   let best = Infinity;
+  let ballId = null;
 
-  // 球：球心距到 2R 就是接触，即 t² 方程的解
   const reach = T.ballDiameter;                 // 2R
   for (const b of balls) {
     if (b.id === 'cue' || b.onTable === false) continue;
@@ -2970,7 +3037,7 @@ function firstHitDistance(cue, dir, balls) {
     const perp2 = ox * ox + oz * oz - along * along;
     if (perp2 > reach * reach) continue;
     const t = along - Math.sqrt(reach * reach - perp2);
-    if (t > 0 && t < best) best = t;
+    if (t > 0 && t < best) { best = t; ballId = b.id; }
   }
 
   // 库边：按球心能到的边界算（袋口忽略，纯视觉参考线不必做牙口）
@@ -2986,7 +3053,12 @@ function firstHitDistance(cue, dir, balls) {
     if (tz > 0) wall = Math.min(wall, tz);
   }
 
-  return Math.max(1, Math.min(best, wall));
+  if (wall < best) return { dist: Math.max(1, wall), ballId: null };
+  return { dist: Math.max(1, best), ballId };
+}
+
+function firstHitDistance(cue, dir, balls) {
+  return firstHit(cue, dir, balls).dist;
 }
 
 function buildAimLines() {
@@ -2997,7 +3069,17 @@ function buildAimLines() {
     mesh.frustumCulled = false;
     return mesh;
   };
-  return { axis: mk(0xffe2a8), shot: mk(0x4be0a8) };
+
+  // 幽灵球：母球撞上目标球时的球心位置，画一圈
+  const ghost = new THREE.Mesh(
+    new THREE.TorusGeometry(m(BALL_R), m(1.4), 8, 40),
+    new THREE.MeshBasicMaterial({ color: 0xffd166, transparent: true, opacity: 0.85 }),
+  );
+  ghost.rotation.x = -Math.PI / 2;
+  ghost.visible = false;
+  ghost.frustumCulled = false;
+
+  return { axis: mk(0xffe2a8), shot: mk(0x4be0a8), ghost, depart: mk(0xffd166) };
 }
 
 const _lineUp = new THREE.Vector3(0, 1, 0);
@@ -3014,15 +3096,19 @@ function placeLine(mesh, from, to) {
 
 function updateAimLines(aimLines, cueBall, balls) {
   if (!aimLines) return;
-  const show = aids.line && !play.active && !!cueBall && cueBall.onTable !== false;
+  const show = aids.level >= 1 && !play.active && !!cueBall && cueBall.onTable !== false;
   aimLines.axis.visible = show;
   aimLines.shot.visible = show;
-  if (!show) return;
+  if (!show) {
+    aimLines.ghost.visible = false;
+    aimLines.depart.visible = false;
+    return;
+  }
 
   const f = { x: Math.cos(aim.yaw), z: Math.sin(aim.yaw) };
   const dir = shotDirection({ yaw: aim.yaw, spin: aim.spin, elevation: aim.elevation });
-  const lenAim = firstHitDistance(cueBall, f, balls);
-  const lenShot = firstHitDistance(cueBall, dir, balls);
+  const hitAim = firstHit(cueBall, f, balls);
+  const hitShot = firstHit(cueBall, dir, balls);
 
   // 两条线起点都在母球中心，高度错开 0.3mm 避开 z-fighting
   const ya = m(BALL_R + 0.9);
@@ -3030,17 +3116,39 @@ function updateAimLines(aimLines, cueBall, balls) {
   const ax = m(cueBall.x), az = m(cueBall.z);
 
   placeLine(aimLines.axis, { x: ax, y: ya, z: az },
-    { x: ax + m(f.x * lenAim), y: ya, z: az + m(f.z * lenAim) });
+    { x: ax + m(f.x * hitAim.dist), y: ya, z: az + m(f.z * hitAim.dist) });
   placeLine(aimLines.shot, { x: ax, y: ys, z: az },
-    { x: ax + m(dir.x * lenShot), y: ys, z: az + m(dir.z * lenShot) });
+    { x: ax + m(dir.x * hitShot.dist), y: ys, z: az + m(dir.z * hitShot.dist) });
+
+  /* ── 幽灵球（等级 2）：接触时的母球位置 + 目标球出射方向 ── */
+  const obj = hitShot.ballId ? balls.find(b => b.id === hitShot.ballId) : null;
+  if (aids.level >= 2 && obj) {
+    const gx = cueBall.x + dir.x * hitShot.dist;
+    const gz = cueBall.z + dir.z * hitShot.dist;
+    aimLines.ghost.position.set(m(gx), m(BALL_R + 0.4), m(gz));
+    aimLines.ghost.visible = true;
+
+    const dx = obj.x - gx, dz = obj.z - gz;
+    const len = Math.hypot(dx, dz) || 1;
+    const DEP = 320;                                    // mm
+    placeLine(aimLines.depart,
+      { x: m(obj.x), y: m(BALL_R + 0.4), z: m(obj.z) },
+      { x: m(obj.x + (dx / len) * DEP), y: m(BALL_R + 0.4), z: m(obj.z + (dz / len) * DEP) });
+    aimLines.depart.visible = true;
+  } else {
+    aimLines.ghost.visible = false;
+    aimLines.depart.visible = false;
+  }
 }
 
-/** 辅助线开关（`L`）。返回当前是否开着。 */
+/** 辅助线档位循环（`L`）：无 → 细线 → 细线 + 幽灵球 → 无 */
 function toggleAidLine() {
-  aids.line = !aids.line;
-  store.set('aidLine', aids.line);
-  return aids.line;
+  aids.level = (aids.level + 1) % 3;
+  store.set('aidLevel', aids.level);
+  return aids.level;
 }
+
+const aidLabel = () => ['关闭', '出球线', '出球线 + 幽灵球'][aids.level] || '关闭';
 
 /** 底部一闪而过的提示（切机位、开关辅助线时给个回馈） */
 let toastTimer = 0;
@@ -3358,7 +3466,7 @@ function toggleView(camera, cueBallOf) {
    台面真实状态在这里（毫米），渲染层每帧画的是算好的轨迹。 */
 
 const tableBalls = LAYOUT.map(b => ({ ...b }));
-const play = { active: false, t: 0, result: null, last: null, evIndex: 0 };
+const play = { active: false, t: 0, result: null, last: null, evIndex: 0, replay: false, speed: 1, clipMs: 0 };
 
 function placeMeshes(ballMeshes) {
   if (!ballMeshes) return;                 // 自测环境里没有渲染层，直接跳过
@@ -3378,7 +3486,8 @@ function resetTable(ballMeshes) {
   });
   play.active = false;
   play.result = null;
-  play.last = null;
+  // 注意：**不要**清 play.last —— 练习模式每相都重开，
+  // 一旦在这里清掉，“回放最近一杆”就永远没东西可放（票 10 踩过）。
   placeMeshes(ballMeshes);
 }
 
@@ -3402,6 +3511,10 @@ function startShot(shot) {
   play.t = 0;
   play.evIndex = 0;
   play.active = true;
+  play.replay = false;
+  play.speed = 1;
+  play.clipMs = 0;
+  recordShotStats(result);
   return result;
 }
 
@@ -3409,6 +3522,18 @@ function startShot(shot) {
 function settleTable(ballMeshes) {
   const res = play.result;
   if (!res) return;
+
+  // 慢镜回放播完：只收摊，绝不能再裁一次
+  if (play.replay) {
+    play.replay = false;
+    play.speed = 1;
+    play.clipMs = 0;
+    play.active = false;
+    play.result = null;
+    placeMeshes(ballMeshes);
+    markReady();
+    return;
+  }
   for (const b of tableBalls) {
     const fp = res.finalPositions[b.id];
     if (fp) { b.x = fp.x; b.z = fp.z; b.onTable = true; }
@@ -3419,6 +3544,7 @@ function settleTable(ballMeshes) {
   play.result = null;
   placeMeshes(ballMeshes);
   onShotSettled(res);                 // 交给会话层结算（物理 → 裁判）
+  markReady();
 }
 
 function updatePlayback(dtMs, ballMeshes) {
@@ -3429,7 +3555,7 @@ function updatePlayback(dtMs, ballMeshes) {
   const frames = res.track.data.length / (n * 2);
   const d = res.track.data;
 
-  play.t += dtMs;
+  play.t += dtMs * (play.speed || 1);
   drainSoundEvents(res, play.t);                 // 该响的碰撞按时间点火
   const ft = play.t / res.track.frameMs;
   const f0 = CLAMP(Math.floor(ft), 0, frames - 1);
@@ -3447,7 +3573,7 @@ function updatePlayback(dtMs, ballMeshes) {
     mesh.visible = at === undefined || play.t < at;
   }
 
-  if (play.t >= res.durationMs) settleTable(ballMeshes);
+  if (play.t >= (play.clipMs || res.durationMs)) settleTable(ballMeshes);
 }
 
 /* ════════════════ 09 · 练习会话 ════════════════
@@ -3562,6 +3688,7 @@ function restartGame() {
   placingCue = false;
   refreshScore();
   refreshNotice();
+  markReady();
 }
 
 /** 切换模式（练习 ⇄ 热座），会重开一局 */
@@ -3832,19 +3959,21 @@ function refreshScore() {
 
   const f = game.frame;
   const tail = f.phase === 'colours' ? `清彩 · ${onLabel(f)}` : `红球 ${f.redsLeft}`;
+  const st = statSummary();
+  const stat = st.shots ? `<span class="stat">命中 ${st.rate}% · 均 ${st.avg.toFixed(1)}s</span>` : '';
 
   if (game.mode === 'match') {
     body.innerHTML = f.players.map((p, i) => {
       const up = i === f.turn && !f.over;
       return `<span class="${up ? 'up' : ''}">${p.name} <b>${p.score}</b>${up ? '  ▲' : ''}</span>`;
-    }).join('') + `<span>${tail}</span>`;
+    }).join('') + `<span>${tail}</span>` + stat;
     return;
   }
 
   body.innerHTML =
     `<span>单杆 <b>${f.players[0].break}</b></span>`
     + `<span class="best">最佳 <b>${game.best}</b></span>`
-    + `<span>${tail}</span>`;
+    + `<span>${tail}</span>` + stat;
 }
 
 /* ════════════════ 10 · 台面之声 ════════════════
@@ -3992,6 +4121,112 @@ function drainSoundEvents(res, playMs) {
   }
 }
 
+/* ── 慢镜回放、统计（票 10）── */
+
+/** 回放速度：整段不超过 5 秒真实时间，短杆放慢、长杆不变慢挤压 */
+function replaySpeedFor(durationMs) {
+  const sec = Math.max(0.2, durationMs / 1000);
+  return CLAMP(sec / 5, 0.25, 1);
+}
+
+/** 回放实际展示的**杆内时长**（秒）：与速度一起保证真实播放时间 ≤ 5s */
+function replayLimitSec(durationMs) {
+  const sec = durationMs / 1000;
+  return Math.min(sec, 5 * replaySpeedFor(durationMs));
+}
+
+/** 重放最近一杆：独立轨道相机，慢镜 */
+function startReplay(camera, cueBallOf) {
+  const last = play.last;
+  if (!last || play.active) return false;
+  play.result = last;
+  play.t = 0;
+  play.evIndex = 0;
+  play.active = true;
+  play.replay = true;
+  play.speed = replaySpeedFor(last.durationMs);
+  play.clipMs = replayLimitSec(last.durationMs) * 1000;
+  replayCam.angle = 0.6;
+  replayCam.center = replayCenter(last);
+  placeReplayCamera(camera);
+  refreshNotice();
+  return true;
+}
+
+/** 回放的中心：取整段轨迹的包围盒中心（整张台大致居中） */
+function replayCenter(res) {
+  let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+  const n = res.track.ids.length;
+  const d = res.track.data;
+  for (let i = 0; i < n; i++) {
+    for (let f = 0; f < d.length / (n * 2); f += 6) {
+      const x = d[(f * n + i) * 2], z = d[(f * n + i) * 2 + 1];
+      minX = Math.min(minX, x); maxX = Math.max(maxX, x);
+      minZ = Math.min(minZ, z); maxZ = Math.max(maxZ, z);
+    }
+  }
+  if (!isFinite(minX)) return { x: 0, y: BALL_R, z: 0 };
+  return { x: (minX + maxX) / 2, y: BALL_R, z: (minZ + maxZ) / 2 };
+}
+
+const replayCam = { angle: 0.6, center: { x: 0, y: BALL_R, z: 0 } };
+
+function placeReplayCamera(camera) {
+  const p = aimPose;
+  const dist = 2600;
+  const pitch = 0.62;
+  const eye = {
+    x: replayCam.center.x + dist * Math.cos(pitch) * Math.cos(replayCam.angle),
+    y: replayCam.center.y + dist * Math.sin(pitch),
+    z: replayCam.center.z + dist * Math.cos(pitch) * Math.sin(replayCam.angle),
+  };
+  camera.position.set(m(eye.x), m(eye.y), m(eye.z));
+  camera.lookAt(m(replayCam.center.x), m(replayCam.center.y), m(replayCam.center.z));
+}
+
+/** 回放中：相机慢慢环绕 */
+function updateReplayCamera(camera, dtMs) {
+  if (!play.replay) return;
+  replayCam.angle += dtMs * 0.00022;
+  placeReplayCamera(camera);
+}
+
+/* ── 统计：命中率（有进球的杆数／总杆数）与平均出杆时间 ── */
+const stats = {
+  shots: 0,
+  pottingShots: 0,
+  shotTimes: [],                                 // ms
+  readyAt: 0,
+};
+
+function markReady() {
+  stats.readyAt = performance.now();
+}
+
+function recordShotStats(res) {
+  stats.shots++;
+  if (res && res.potted && res.potted.some(id => id !== 'cue')) stats.pottingShots++;
+  if (stats.readyAt > 0) {
+    const dt = performance.now() - stats.readyAt;
+    if (dt > 120 && dt < 180000) stats.shotTimes.push(dt);    // 掉掉切后台的异常值
+  }
+  stats.readyAt = 0;
+}
+
+function statSummary() {
+  const rate = stats.shots ? Math.round((stats.pottingShots / stats.shots) * 100) : 0;
+  const avg = stats.shotTimes.length
+    ? stats.shotTimes.reduce((a, b) => a + b, 0) / stats.shotTimes.length / 1000
+    : 0;
+  return { rate, avg, shots: stats.shots };
+}
+
+function resetStats() {
+  stats.shots = 0;
+  stats.pottingShots = 0;
+  stats.shotTimes.length = 0;
+}
+
 /* ════════════════ 11 · 启动 ════════════════ */
 
 function renderTestReport() {
@@ -4123,7 +4358,19 @@ function boot() {
     }
     // L 辅助线开关
     if (e.key === 'l' || e.key === 'L') {
-      toast(toggleAidLine() ? '辅助线：开' : '辅助线：关');
+      toggleAidLine();
+      toast(`辅助线：${aidLabel()}`);
+      return;
+    }
+    // P 慢镜回放最近一杆
+    if (e.key === 'p' || e.key === 'P') {
+      if (!startReplay(camera, cueBallOf)) toast('还没有可回放的杆');
+      else toast('慢镜回放中…');
+      return;
+    }
+    // O 袋口宽容度
+    if (e.key === 'o' || e.key === 'O') {
+      toast(`袋口宽容度：${cycleDifficulty()}`);
       return;
     }
     // F 环绕中心（母球 / 台面）
@@ -4197,6 +4444,7 @@ function boot() {
     updatePlayback(dtMs, ballMeshes);
     syncCamera();
     updateCue(cueGroup, cueBallOf());
+    updateReplayCamera(camera, dtMs);
     updateAimLines(aimLines, cueBallOf(), tableBalls);
     refreshNotice();
     renderer.render(scene, camera);
@@ -4216,6 +4464,9 @@ function boot() {
     setMode, concede, askChoice, promptShown, replayAfterMiss, isPractice, game, restartGame,
     isMissShot, hidePrompt,
     audio, ensureAudio, setVolume, toggleMute, playSoundEvent, drainSoundEvents,
+    startReplay, replaySpeedFor, replayLimitSec, stats, statSummary, resetStats, markReady,
+    DIFFICULTY, settings, difficultyOf, cycleDifficulty, aids, aidLabel, firstHit,
+    store,
     snapshotPractice, spotFree, withTable,
     inD, clampToD, touchingBallOn, isSnookered, hasDirectPath, placeCueBallAt, beginPlaceCueBall,
     cancelPlaceCueBall, refreshNotice,
