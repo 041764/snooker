@@ -50,6 +50,21 @@
   }
   body.locked #crosshair { display: block; }
   body.locked { cursor: none; }
+  /* 眼高标尺：0 = 台面，方便对比不同姿势趴得多低 */
+  #gauge {
+    position: fixed; right: 16px; top: 50%; transform: translateY(-50%);
+    width: 64px; height: 230px; z-index: 3; pointer-events: none;
+    font-size: 10px; letter-spacing: .04em; color: #62737f;
+  }
+  #gauge .track, #gauge .fill { position: absolute; right: 30px; width: 3px; border-radius: 2px; }
+  #gauge .track { top: 0; bottom: 0; background: rgba(120,150,175,.20); }
+  #gauge .fill { bottom: 0; background: linear-gradient(180deg, #7bd8ff, #2f88b8); }
+  #gauge .base, #gauge .head { position: absolute; right: 18px; width: 26px; height: 1px; }
+  #gauge .base { bottom: 0; background: rgba(150,205,245,.5); }
+  #gauge .head { background: #9ce2ff; }
+  #gauge .val { position: absolute; right: 50px; transform: translateY(-50%); color: #d3e9f8; font-variant-numeric: tabular-nums; }
+  #gauge .cap { position: absolute; right: 12px; bottom: -15px; white-space: nowrap; color: #5f7181; }
+
   #toast {
     position: fixed; left: 50%; bottom: 96px; transform: translateX(-50%);
     padding: 6px 14px; border-radius: 6px; font-size: 12.5px; letter-spacing: .05em;
@@ -103,8 +118,15 @@
     <div>眼高 <b id="heightreadout">230mm</b></div>
   </div>
 </div>
-<div id="hint">鼠标瞄准（Shift 细调） · 左键后拉蓄力，松手出杆 · <b>Alt+滚轮 眼高</b>（趴到与桌面齐平） · 右键拖拽环绕 · Ctrl/⌘+滚轮 距离 · 滚轮抬杆 · F 换环绕中心 · 1–5 机位 · C 回杆后 · 空格俯视 · 方向键调塞盘 · L 辅助线 · R 复位 · 点画面锁定鼠标，<b>Esc</b> 解锁 · <a href="?test">?test</a></div>
+<div id="hint">鼠标瞄准（Shift 细调） · 左键后拉蓄力，松手出杆 · <b>⌘/Ctrl+垂直滑动 抬杆</b> · <b>Alt+滚轮 眼高</b> · 右键拖拽环绕 · Ctrl/⌘+滚轮 距离 · F 换环绕中心 · 1–5 机位 · C 回杆后 · 空格俯视 · 方向键调塞盘 · L 辅助线 · R 复位 · 点画面锁定鼠标，<b>Esc</b> 解锁 · <a href="?test">?test</a></div>
 <div id="boot"><span>正在搭台</span><span class="err" id="boot-err"></span></div>
+<div id="gauge">
+  <div class="track"></div>
+  <div class="fill"></div>
+  <div class="base"></div>
+  <div class="head"><span class="val" id="gaugeval">230mm</span></div>
+  <span class="cap">台面 0</span>
+</div>
 <div id="crosshair"></div>
 <div id="toast"></div>
 <section id="tests"></section>
@@ -1058,6 +1080,24 @@ testCase('镜头骑在杆线上：杆与目标球都落在画面正中', () => {
   }
 });
 
+testCase('⌘/Ctrl + 垂直滑动调抬杆：向上抬高、夹在 0–60°', () => {
+  ok(elevationFromDrag(0, -100) > 0, '鼠标往上滑应该抬高后把');
+  near(elevationFromDrag(0, -100), 100 * ELEV_PER_PX, 1e-12, '灵敏度');
+  near(elevationFromDrag(30, 100), 30 - 100 * ELEV_PER_PX, 1e-12, '往下滑应该降低');
+
+  eq(elevationFromDrag(0, 5000), 0, '往下滑到底应夹到 0°');
+  eq(elevationFromDrag(55, -5000), 60, '往上滑到底应夹到 60°');
+
+  // 全程单调
+  let prev = -1;
+  for (let dy = -600; dy <= 600; dy += 25) {
+    const v = elevationFromDrag(30, dy);
+    if (dy > -600) ok(v <= prev + 1e-12, `下滑时抬杆角反而变大（dy=${dy}）`);
+    prev = v;
+    ok(v >= 0 && v <= 60, `抬杆角 ${v} 跑出 0–60`);
+  }
+});
+
 /* ── 物理内核：只断言行为，不断言摩擦系数的具体数值 ── */
 
 /** 用简写摆位造一张测试台 */
@@ -1841,6 +1881,12 @@ function applyAimDelta(yaw, dxPx, fine) {
   return yaw + dxPx * AIM.radPerPx * (fine ? AIM.fineScale : 1);
 }
 
+/** ⌘/Ctrl + 垂直滑动 → 新抬杆角（0–60°）。往上滑 = 抬高后把。纯函数。 */
+const ELEV_PER_PX = 0.12;
+function elevationFromDrag(elev, dyPx) {
+  return CLAMP(elev - dyPx * ELEV_PER_PX, 0, 60);
+}
+
 /** 当前后拉状态（按住左键时 active） */
 const charge = { active: false, pull: 0 };
 
@@ -2075,6 +2121,22 @@ function toast(msg) {
   toastTimer = setTimeout(() => el.classList.remove('show'), 1400);
 }
 
+/** 眼高标尺：0 = 台面，最高量到 600mm（超过就顶到头，数字仍给真值） */
+const GAUGE_MAX_MM = 600;
+
+function updateGauge() {
+  const fill = document.querySelector('#gauge .fill');
+  const head = document.querySelector('#gauge .head');
+  const val = document.getElementById('gaugeval');
+  if (!fill || !head || !val) return;
+
+  const h = CLAMP(view.height, 0, CAM.eyeMaxHeight);
+  const t = CLAMP(h / GAUGE_MAX_MM, 0, 1);
+  fill.style.height = `${t * 100}%`;
+  head.style.bottom = `${t * 100}%`;
+  val.textContent = `${Math.round(h)}mm`;
+}
+
 /** HUD：抬杆角度、击球点、眼高读数 */
 function refreshHud() {
   const elevEl = document.getElementById('elevreadout');
@@ -2082,6 +2144,7 @@ function refreshHud() {
 
   const heightEl = document.getElementById('heightreadout');
   if (heightEl) heightEl.textContent = `${Math.round(view.height)}mm`;
+  updateGauge();
 
   const spinEl = document.getElementById('spinreadout');
   if (!spinEl) return;
@@ -2241,6 +2304,13 @@ function bindView(camera, cueBallOf) {
     if (play.active) return;
     const dx = e.movementX || 0;
     const dy = e.movementY || 0;
+
+    // ⌘/Ctrl + 上下滑动 = 抬杆（优先于其它分支，且不碰 yaw）
+    if (e.metaKey || e.ctrlKey) {
+      aim.elevation = elevationFromDrag(aim.elevation, dy);
+      refreshHud();
+      return;
+    }
 
     // 未按键：鼠标水平位移就是瞄准（SPEC：不需要按住键才能瞄准）
     if (drag.btn < 0) {
@@ -2581,6 +2651,8 @@ function boot() {
     orbit, PRESETS, applyPreset, detachToOrbit, retargetOrbit, toggleOrbitFocus, returnToFollow,
     CUE, PULL, AIM, powerFromPull, applyAimDelta, charge, held, poseCue, shotFromAim,
     spinFromDisc, tipOffsetMm, clampSpin, squirtAngle, shotDirection, aimLines, refreshHud, bindSpinPad, paintSpinPad,
+    updateGauge,
+    elevationFromDrag, ELEV_PER_PX,
     updateAimKeys, updateCue, updateAimLines, placeCamera,
     aids, toggleAidLine, firstHitDistance,
     test: runSuite,
