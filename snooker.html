@@ -17,6 +17,29 @@
     color: #66757f; user-select: none; pointer-events: none;
   }
   #hint a { color: #7d909d; pointer-events: auto; }
+
+  /* 左下 HUD：塞盘 + 抬杆读数 */
+  #hud {
+    position: fixed; left: 18px; bottom: 48px; display: flex; align-items: center; gap: 12px;
+    user-select: none; z-index: 3;
+  }
+  #spinpad {
+    position: relative; width: 96px; height: 96px; border-radius: 50%;
+    background: radial-gradient(circle at 50% 38%, #f6f3e8, #d2cbb7 68%, #a49c88);
+    border: 2px solid #39434e;
+    box-shadow: 0 6px 18px rgba(0,0,0,.55), inset 0 0 0 1px rgba(255,255,255,.45);
+    cursor: crosshair; touch-action: none;
+  }
+  #spinpad::before, #spinpad::after { content: ''; position: absolute; background: rgba(28,38,48,.26); }
+  #spinpad::before { left: 50%; top: 7%; width: 1px; height: 86%; margin-left: -.5px; }
+  #spinpad::after { top: 50%; left: 7%; height: 1px; width: 86%; margin-top: -.5px; }
+  #spindot {
+    position: absolute; left: 50%; top: 50%; width: 13px; height: 13px; margin: -6.5px 0 0 -6.5px;
+    border-radius: 50%; background: #c8102e; box-shadow: 0 0 0 2px rgba(0,0,0,.3);
+    pointer-events: none;
+  }
+  #hudtext { font-size: 12px; line-height: 1.75; letter-spacing: .03em; color: #6f808d; }
+  #hudtext b { color: #ccd8e2; font-weight: 600; }
   #boot {
     position: fixed; inset: 0; display: grid; place-content: center; gap: 12px; text-align: center;
     background: #04060a; font-size: 13px; letter-spacing: .18em; color: #5d6c78;
@@ -55,7 +78,14 @@
 </head>
 <body>
 <canvas id="scene"></canvas>
-<div id="hint">鼠标瞄准（Shift 细调） · 按住左键后拉蓄力，松手出杆 · 空格俯视 · Ctrl/⌘+滚轮 远近 · R 复位 · <a href="?test">?test</a></div>
+<div id="hud">
+  <div id="spinpad" title="拖动设置击球点 · 双击归零"><i id="spindot"></i></div>
+  <div id="hudtext">
+    <div>抬杆 <b id="elevreadout">0°</b></div>
+    <div>击球点 <b id="spinreadout">中杆</b></div>
+  </div>
+</div>
+<div id="hint">鼠标瞄准（Shift 细调） · 按住左键后拉蓄力，松手出杆 · 滚轮抬杆 · Ctrl/⌘+滚轮 远近 · 空格俯视 · R 复位 · <a href="?test">?test</a></div>
 <div id="boot"><span>正在搭台</span><span class="err" id="boot-err"></span></div>
 <section id="tests"></section>
 
@@ -226,7 +256,8 @@ const PHYS = Object.freeze({
   eBall: 0.95,          // 球–球恢复系数
   muBall: 0.06,         // 球–球切向摩擦（产生 throw）
   eCushion: 0.80,       // 球–库恢复系数
-  muCushion: 0.20,      // 球–库切向摩擦（侧旋改反弹角）
+  muCushion: 0.35,      // 球–库切向摩擦。库皮是橡胶，比台呢腕得多；
+                        // 0.20 时加塞几乎改不了反弹角（实测只差 0.5°）
   maxSpeed: 8000,       // 满力出球速度（mm/s）
   tipLimit: 0.72,       // 击球点最大偏移（× 球半径，再大就滑杆了）
   squirt: 0.042,        // 满偏移加塞导致的出球方向偏转（弧度）
@@ -246,7 +277,9 @@ const vCross = (a, b) => v3(
 );
 const vLen = a => Math.hypot(a.x, a.y, a.z);
 
-/** 绕世界 y 轴旋转 ang（弧度为右手正方向），只用于水平面 */
+/** 绕世界 y 轴旋转 ang（右手正方向），只用于水平面。
+    注意它与“yaw 直接相加”**方向相反**：yawRotate((1,0), +0.1) 得 (cos, −sin)，朝 −z 偏。
+    squirt 的符号就是按这个约定定的：右侧塞 → ang 为正 → 母球往 −z（观察者左手边）偏。 */
 function yawRotate(vx, vz, ang) {
   const c = Math.cos(ang), s = Math.sin(ang);
   return { x: vx * c + vz * s, z: -vx * s + vz * c };
@@ -262,6 +295,20 @@ function initBody(b) {
     onTable: true,
     pocket: null,
   };
+}
+
+/** 加塞导致的出球方向偏转（弧度）。皮头偏离中心 → 母球朝反侧偏；抬杆会放大。 */
+function squirtAngle(side, elevationDeg) {
+  const e = CLAMP(elevationDeg || 0, 0, 60) * Math.PI / 180;
+  return PHYS.squirt * CLAMP(side, -1, 1) * (1 + Math.sin(e) * 1.2);
+}
+
+/** 母球实际出球方向（水平单位向量）。
+   杆指方向与它的夹角就是 squirt —— 可视化与物理必须叫同一个函数，否则线会骗人。 */
+function shotDirection(shot) {
+  const yaw = shot.yaw || 0;
+  const side = shot.spin ? shot.spin.x : 0;
+  return yawRotate(Math.cos(yaw), Math.sin(yaw), squirtAngle(side, shot.elevation));
 }
 
 /* ── 出杆：出杆描述 → 线速度 + 三轴角速度 ──
@@ -293,8 +340,7 @@ function strikeCue(cue, shot) {
   cue.wz = k * (a * q.z + b * qd.z);
 
   // squirt：皮头偏离中心时母球朝反侧偏出去，抬杆会放大
-  const sq = PHYS.squirt * side * (1 + Math.sin(elev) * 1.2);
-  const dir = yawRotate(Math.cos(yaw), Math.sin(yaw), sq);
+  const dir = shotDirection({ yaw, spin: { x: side }, elevation: shot.elevation });
   cue.vx = v0 * dir.x;
   cue.vz = v0 * dir.z;
   return v0;
@@ -507,12 +553,17 @@ function simulateShot(layout, shot) {
       t += h;
     }
 
-    // 把慢下来的球钉死，否则会一直爬行到 maxTime
+    // 把真停下来的球钉死，否则会一直爬行到 maxTime。
+    // 注意：只看线速度不够 —— 正对着目标球打低杆时，母球速度恰好过零，
+    // 如果这时被当成"静止"而清零，回旋也会一起没掉，加塞就永远拉不回来。
+    // 滑移不为零就说明它下一步还会被自旋推着走。
     for (const b of bodies) {
       if (!b.onTable) continue;
-      if (Math.hypot(b.vx, b.vz) < PHYS.restSpeed) {
-        b.vx = 0; b.vz = 0; b.wx = 0; b.wz = 0;
-      }
+      if (b.vx * b.vx + b.vz * b.vz >= PHYS.restSpeed * PHYS.restSpeed) continue;
+      const slipX = b.vx + b.wz * BALL_R;
+      const slipZ = b.vz - b.wx * BALL_R;
+      if (slipX * slipX + slipZ * slipZ >= PHYS.slipEps * PHYS.slipEps) continue;
+      b.vx = 0; b.vz = 0; b.wx = 0; b.wz = 0;
     }
 
     step++;
@@ -761,6 +812,69 @@ testCase('瞄准灵敏度 0.0012 rad/px，Shift 正好慢十倍，A/D 每秒扙9
   eq(applyAimDelta(0.7, 0, false), 0.7, '鼠标没动时 yaw 不该变');
 });
 
+testCase('塞盘映射到击球点：边界恰好 0.72R，超拉不溢出、短拉不缩水', () => {
+  const R = 100;                          // 盘半径 100px，便于算
+  const max = PHYS.tipLimit * BALL_R;     // 0.72R
+
+  const edge = spinFromDisc(R, 0, R);
+  near(edge.x, 1, 1e-12, '拉到右边界');
+  near(edge.y, 0, 1e-12, '不该带出纵向偏移');
+  near(tipOffsetMm(edge).side, max, 1e-12, '左/右边界应正好是 0.72R');
+
+  const over = spinFromDisc(R * 3, 0, R);           // 拉出盘外
+  near(over.x, 1, 1e-12, '拉出盘外应夹在边界');
+  near(tipOffsetMm(over).side, max, 1e-12, '拉出盘外不得溢出 0.72R');
+
+  const half = spinFromDisc(R * 0.5, 0, R);         // 半途
+  near(tipOffsetMm(half).side, max * 0.5, 1e-12, '拉到一半应正好是 0.36R（不缩水）');
+
+  const diag = spinFromDisc(R * 9, R * 9, R);       // 斜向拉出盘外
+  near(Math.hypot(diag.x, diag.y), 1, 1e-12, '斜向夹取必须仍落在单位圆上');
+  const dOff = tipOffsetMm(diag);
+  near(Math.hypot(dOff.side, dOff.vertical), max, 1e-12, '斜向合成偏移也正好 0.72R');
+
+  // 屏幕 y 向下 = 低杆；向上 = 高杆
+  near(tipOffsetMm(spinFromDisc(0, R, R)).vertical, -max, 1e-12, '向下拖应是低杆');
+  near(tipOffsetMm(spinFromDisc(0, -R, R)).vertical, max, 1e-12, '向上拖应是高杆');
+
+  const centre = spinFromDisc(0, 0, R);
+  eq(centre.x, 0, '居中应是 0');
+  eq(centre.y, 0, '居中应是 0');
+});
+
+testCase('加塞让出球方向偏离杆指方向，且随侧塞单调', () => {
+  const deg = rad => rad * 180 / Math.PI;
+
+  eq(deg(squirtAngle(0, 0)), 0, '不加塞不该偏');
+
+  const full = deg(squirtAngle(1, 0));
+  ok(full >= 1.5, `满侧塞只偏 ${full.toFixed(2)}°，D13 第 5 条要求 ≥1.5°`);
+  ok(full <= 6, `满侧塞偏了 ${full.toFixed(2)}°，过头了`);
+
+  ok(deg(squirtAngle(-1, 0)) < 0, '左塞应该往反侧偏');
+  near(deg(squirtAngle(-1, 0)), -full, 1e-12, '左塞应与右塞对称');
+
+  let prev = -1;
+  for (const s of [0, 0.25, 0.5, 0.75, 1]) {
+    const a = Math.abs(deg(squirtAngle(s, 0)));
+    ok(a >= prev, `侧塞 ${s} 的偏角反而变小（${prev.toFixed(3)} → ${a.toFixed(3)}）`);
+    prev = a;
+  }
+
+  ok(deg(squirtAngle(1, 60)) > full, '抬杆应放大 squirt');
+
+  // 实际出球方向必须真的偏了，而且偏角大小与 squirtAngle 一致
+  const dir = shotDirection({ yaw: 0, spin: { x: 1 }, elevation: 0 });
+  near(Math.hypot(dir.x, dir.z), 1, 1e-12, '出球方向应是单位向量');
+  const f = { x: Math.cos(0), z: Math.sin(0) };                       // 杆指方向 = +x
+  const between = Math.acos(CLAMP(f.x * dir.x + f.z * dir.z, -1, 1));
+  near(deg(between), full, 1e-9, '出球方向与杆指的夹角');
+  ok(dir.z < 0, '右侧塞应把母球带向观察者左手边（−z），否则 squirt 方向反了');
+
+  const straight = shotDirection({ yaw: 0.4, spin: { x: 0 }, elevation: 0 });
+  near(Math.atan2(straight.z, straight.x), 0.4, 1e-12, '不加塞时应与杆指完全重合');
+});
+
 /* ── 物理内核：只断言行为，不断言摩擦系数的具体数值 ── */
 
 /** 用简写摆位造一张测试台 */
@@ -890,8 +1004,11 @@ testCase('球受阻力单调减速，并最终停下', () => {
 
   const last = trackAt(r, 'cue', frames - 1);
   const prevF = trackAt(r, 'cue', frames - 2);
-  near(last.x, prevF.x, 1e-6, '最后一帧 x 还在动');
-  near(last.z, prevF.z, 1e-6, '最后一帧 z 还在动');
+  const lastSpeed = Math.hypot(last.x - prevF.x, last.z - prevF.z) / (r.track.frameMs / 1000);
+  ok(
+    lastSpeed < PHYS.restSpeed,
+    `最后一帧还在以 ${lastSpeed.toFixed(2)} mm/s 移动（静止阀值 ${PHYS.restSpeed}）`,
+  );
 });
 
 testCase('球进袋后从台面移除，轨迹就此冻住', () => {
@@ -1344,6 +1461,10 @@ function buildScene(renderer) {
   cueGroup.visible = false;
   scene.add(cueGroup);
 
+  /* ── squirt 双线（默认隐藏，aim 模式每帧刷新） ── */
+  const aimLines = buildAimLines();
+  scene.add(aimLines.axis, aimLines.shot);
+
   /* ── 灯光 ── */
   scene.add(new THREE.HemisphereLight(0x223547, 0x05080a, 0.16));
 
@@ -1375,7 +1496,7 @@ function buildScene(renderer) {
   envTex.dispose();
   pmrem.dispose();
 
-  return { scene, ballMeshes, cueGroup };
+  return { scene, ballMeshes, cueGroup, aimLines };
 }
 
 /* ════════════════ 06 · 瞄准状态与相机 ════════════════
@@ -1448,6 +1569,23 @@ const charge = { active: false, pull: 0, y0: 0 };
 /** 按下的物理键，用于 A / D 粗调 */
 const held = new Set();
 
+/* ── 塞盘映射 ──
+   盘上拖出的二维偏移（单位：盘半径）→ 击球点偏移。
+   盘边缘 = PHYS.tipLimit·R（再往外就滑杆了）；拉出盘外方向不变、长度夹在单位圆上。 */
+function spinFromDisc(dxPx, dyPx, radiusPx) {
+  const rx = dxPx / radiusPx;
+  const ry = -dyPx / radiusPx;                 // 屏幕 y 向下，盘的“上”是正上旋
+  const mag = Math.hypot(rx, ry);
+  const k = mag > 1 ? 1 / mag : 1;
+  return { x: rx * k, y: ry * k };
+}
+
+/** 塞盘偏移 → 物理击球点偏移（mm）。上界就是 PHYS.tipLimit·R。 */
+function tipOffsetMm(spin) {
+  const max = PHYS.tipLimit * BALL_R;
+  return { side: spin.x * max, vertical: spin.y * max };
+}
+
 /** 趴姿机位：眼在母球后上方，注视点沿瞄准线前伸到球心高度（即"顺着杆看出去"）。
     pull 是镜头距母球的后退量（mm）；拉远时眼高按幂律抬高，拉近时压向杆高度。
 
@@ -1489,27 +1627,36 @@ function overheadPose(o) {
 }
 
 /* ── 球杆摆位 ──
-   杆轴穿过母球中心，皮头与球面留 2mm；后拉时沿杆轴后退。
+   杆轴平行于瞄准线、穿过母球中心，皮头与球面留 2mm；后拉时沿杆轴后退。
+   加塞时**整根杆平行偏移**（不是绕球转）：横向 side、纵向 vertical，
+   轴向深度改为 sqrt(R² - ρ²)，这样皮头始终落在球面上而不是浮在空中。
    局部 +y（后把方向）对齐到 -d，抬杆时后把自然抬起。 */
 
 const _cueUp = new THREE.Vector3(0, 1, 0);
 const _cueAxis = new THREE.Vector3();
 
-function poseCue(group, cueBall, yaw, pullMm, elevationDeg) {
+function poseCue(group, cueBall, yaw, pullMm, elevationDeg, spin) {
   const e = (elevationDeg || 0) * Math.PI / 180;
   const d = {                                  // 杆指向：皮头 → 母球
     x: Math.cos(yaw) * Math.cos(e),
     y: -Math.sin(e),
     z: Math.sin(yaw) * Math.cos(e),
   };
-  const back = BALL_R + CUE.gap + pullMm;
+  const r = rightOf(yaw);
+  const s3 = { x: r.x, y: 0, z: r.z };          // 观察者右手
+  const q3 = vCross(s3, d);                    // 杆平面内的「上」
+
+  const off = tipOffsetMm(spin || { x: 0, y: 0 });
+  const rho = Math.hypot(off.side, off.vertical);
+  const axial = Math.sqrt(Math.max(0, BALL_R * BALL_R - rho * rho));
+  const back = axial + CUE.gap + pullMm;
 
   _cueAxis.set(-d.x, -d.y, -d.z).normalize();
   group.quaternion.setFromUnitVectors(_cueUp, _cueAxis);
   group.position.set(
-    m(cueBall.x - d.x * back),
-    m(BALL_R - d.y * back),
-    m(cueBall.z - d.z * back),
+    m(cueBall.x - d.x * back + s3.x * off.side + q3.x * off.vertical),
+    m(BALL_R - d.y * back + s3.y * off.side + q3.y * off.vertical),
+    m(cueBall.z - d.z * back + s3.z * off.side + q3.z * off.vertical),
   );
   group.updateMatrix();
 }
@@ -1520,7 +1667,120 @@ function updateCue(cueGroup, cueBall) {
   const show = view.mode === 'aim' && !play.active
     && !!cueBall && cueBall.onTable !== false;
   cueGroup.visible = show;
-  if (show) poseCue(cueGroup, cueBall, aim.yaw, charge.active ? charge.pull : 0, aim.elevation);
+  if (show) {
+    poseCue(
+      cueGroup, cueBall, aim.yaw,
+      charge.active ? charge.pull : 0,
+      aim.elevation, aim.spin,
+    );
+  }
+}
+
+/* ── squirt 双线：杆指方向 与 母球实际出球方向，各 150mm ──
+   短线表达的是「杆与球的局部关系」，不是贯穿全台的瞄准辅助线（见 spec D8）。 */
+
+const AIM_LINE_LEN = 150;      // mm
+
+function buildAimLines() {
+  const geo = new THREE.CylinderGeometry(m(1.1), m(1.1), 1, 8, 1, true);
+  const mk = color => {
+    const mesh = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color }));
+    mesh.visible = false;
+    mesh.frustumCulled = false;
+    return mesh;
+  };
+  return { axis: mk(0xffe2a8), shot: mk(0x4be0a8) };
+}
+
+const _lineUp = new THREE.Vector3(0, 1, 0);
+const _lineDir = new THREE.Vector3();
+
+function placeLine(mesh, from, to) {
+  const dx = to.x - from.x, dy = to.y - from.y, dz = to.z - from.z;
+  const len = Math.hypot(dx, dy, dz) || 1;
+  _lineDir.set(dx / len, dy / len, dz / len);
+  mesh.quaternion.setFromUnitVectors(_lineUp, _lineDir);
+  mesh.position.set((from.x + to.x) / 2, (from.y + to.y) / 2, (from.z + to.z) / 2);
+  mesh.scale.set(1, len, 1);
+}
+
+function updateAimLines(aimLines, cueBall) {
+  if (!aimLines) return;
+  const show = view.mode === 'aim' && !play.active
+    && !!cueBall && cueBall.onTable !== false;
+  aimLines.axis.visible = show;
+  aimLines.shot.visible = show;
+  if (!show) return;
+
+  const y = m(BALL_R + 0.6);                   // 抬高一点点，避开与台呢的 z-fighting
+  const from = { x: m(cueBall.x), y, z: m(cueBall.z) };
+  const f = { x: Math.cos(aim.yaw), z: Math.sin(aim.yaw) };
+  const dir = shotDirection({ yaw: aim.yaw, spin: aim.spin, elevation: aim.elevation });
+
+  placeLine(aimLines.axis, from,
+    { x: from.x + m(f.x * AIM_LINE_LEN), y, z: from.z + m(f.z * AIM_LINE_LEN) });
+  placeLine(aimLines.shot, from,
+    { x: from.x + m(dir.x * AIM_LINE_LEN), y, z: from.z + m(dir.z * AIM_LINE_LEN) });
+}
+
+/** HUD：抬杆角度与击球点读数 */
+function refreshHud() {
+  const elevEl = document.getElementById('elevreadout');
+  if (elevEl) elevEl.textContent = `${Math.round(aim.elevation)}°`;
+
+  const spinEl = document.getElementById('spinreadout');
+  if (!spinEl) return;
+  const { x, y } = aim.spin;
+  const mag = Math.hypot(x, y);
+  if (mag < 0.08) { spinEl.textContent = '中杆'; return; }
+  const parts = [];
+  if (y > 0.15) parts.push('高杆');
+  else if (y < -0.15) parts.push('低杆');
+  if (x > 0.15) parts.push('右塞');
+  else if (x < -0.15) parts.push('左塞');
+  spinEl.textContent = `${parts.length ? parts.join(' · ') : '中杆'} ${Math.round(mag * 100)}%`;
+}
+
+/** 塞盘：拖动设置击球点，双击归零 */
+function bindSpinPad() {
+  const pad = document.getElementById('spinpad');
+  const dot = document.getElementById('spindot');
+  if (!pad || !dot) return;
+
+  let dragging = false;
+  const paint = () => {
+    dot.style.left = `${50 + aim.spin.x * 50}%`;
+    dot.style.top = `${50 - aim.spin.y * 50}%`;
+    refreshHud();
+  };
+  const apply = e => {
+    const r = pad.getBoundingClientRect();
+    aim.spin = spinFromDisc(
+      e.clientX - (r.left + r.width / 2),
+      e.clientY - (r.top + r.height / 2),
+      r.width / 2,
+    );
+    paint();
+  };
+
+  pad.addEventListener('pointerdown', e => {
+    if (play.active) return;
+    dragging = true;
+    pad.setPointerCapture(e.pointerId);
+    e.preventDefault();
+    apply(e);
+  });
+  pad.addEventListener('pointermove', e => { if (dragging) apply(e); });
+  const stop = () => { dragging = false; };
+  pad.addEventListener('pointerup', stop);
+  pad.addEventListener('pointercancel', stop);
+  pad.addEventListener('dblclick', e => {
+    e.preventDefault();
+    aim.spin = { x: 0, y: 0 };
+    paint();
+  });
+
+  paint();
 }
 
 /** A / D 粗调转身，补上无指针锁定留下的死角 */
@@ -1612,10 +1872,12 @@ function bindView(camera, cueBallOf) {
   canvas.addEventListener('pointercancel', release);
   canvas.style.cursor = 'default';
 
+  let elevAccum = 0;
   canvas.addEventListener('wheel', e => {
     e.preventDefault();
     if (play.active) return;
     const step = CLAMP(e.deltaY, -140, 140);    // 触控板捏合会给出很大的 deltaY
+
     if (e.ctrlKey || e.metaKey) {
       const k = Math.exp(step * 0.0016);
       if (view.mode === 'overhead') {
@@ -1624,8 +1886,17 @@ function bindView(camera, cueBallOf) {
         view.pull = CLAMP(view.pull * k, CAM.pullMin, CAM.pullMax);
       }
       placeCamera(camera, cueBallOf());
+      return;
     }
-    // 光滚轮归抬杆，T3 接管
+
+    // 光滚轮 = 抬杆，1°/格（100 个 deltaY 单位算一格；滚上去=抬高）
+    if (view.mode !== 'aim') return;
+    elevAccum -= step;
+    const d = Math.trunc(elevAccum / 100);
+    if (d === 0) return;
+    elevAccum -= d * 100;
+    aim.elevation = CLAMP(aim.elevation + d, 0, 60);
+    refreshHud();
   }, { passive: false });
 }
 
@@ -1781,7 +2052,7 @@ function boot() {
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
   const camera = new THREE.PerspectiveCamera(CAM.fov, window.innerWidth / window.innerHeight, CAM.near, 60);
-  const { scene, ballMeshes, cueGroup } = buildScene(renderer);
+  const { scene, ballMeshes, cueGroup, aimLines } = buildScene(renderer);
 
   const cueBallOf = () => tableBalls.find(b => b.id === 'cue') || { x: 0, z: 0 };
   placeCamera(camera, cueBallOf());
@@ -1795,6 +2066,8 @@ function boot() {
   }
 
   bindView(camera, cueBallOf);
+  bindSpinPad();
+  refreshHud();
 
   window.addEventListener('keydown', e => {
     if (e.key === ' ' || e.code === 'Space') {
@@ -1825,6 +2098,7 @@ function boot() {
     updatePlayback(dtMs, ballMeshes);
     syncCamera();
     updateCue(cueGroup, cueBallOf());
+    updateAimLines(aimLines, cueBallOf());
     renderer.render(scene, camera);
 
     if (firstFrame) {
@@ -1840,6 +2114,7 @@ function boot() {
     tableBalls, play, startShot, resetTable,
     CAM, aim, view, aimPose, overheadPose, currentPose, toggleView,
     CUE, PULL, AIM, powerFromPull, applyAimDelta, charge, held, poseCue, shotFromAim,
+    spinFromDisc, tipOffsetMm, squirtAngle, shotDirection, aimLines, refreshHud, bindSpinPad,
     test: runSuite,
   };
 }
