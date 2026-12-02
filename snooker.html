@@ -1021,6 +1021,9 @@ function hasDirectPath(cue, balls, isTarget) {
 /** 母球是否被完全遮挡（自由球的判定） */
 function isSnookered(f, cue, balls) {
   if (!cue) return false;
+  // 台上如果没有目标球（理论上不该发生），不能判成“被遮挡”，否则每次犯规都白送自由球
+  const anyTarget = balls.some(b => b.onTable !== false && isOn(f, b.id));
+  if (!anyTarget) return false;
   return !hasDirectPath(cue, balls, id => isOn(f, id));
 }
 
@@ -1098,11 +1101,23 @@ function applyShotResult(frame, res, layout) {
     you.score += penalty;
     me.break = 0;
     f.turn = 1 - f.turn;
-    f.handInHand = cuePotted;
+    f.handInHand = cuePotted || offTable.includes('cue');
 
     // 犯规那杆打进的球不得分：红球留在袋里，彩球摆回
     for (const id of balls) {
       const k = ballKind(id);
+      if (k === 'red') f.redsLeft = Math.max(0, f.redsLeft - 1);
+      else if (!f.pendingRespot.includes(k)) { f.pendingRespot.push(k); events.push({ type: 'respot', ballId: k }); }
+    }
+
+    // 击飞出台的球（WPBSA 规则 7 / 3(i)）：
+    //   彩球必须在下一杆前摆回；红球不摆回，但计数要跟着减，否则台面与计数会漂移。
+    //   以前这里只算了罚分，导致彩球永远消失、目标球不在台上 —— 于是每杆都判“被遮挡”，
+    //   清彩阶段无限送自由球（用户实测报的就是这个）。
+    for (const id of offTable) {
+      const k = ballKind(id);
+      if (!k) continue;
+      if (k === 'cue') { f.handInHand = true; continue; }
       if (k === 'red') f.redsLeft = Math.max(0, f.redsLeft - 1);
       else if (!f.pendingRespot.includes(k)) { f.pendingRespot.push(k); events.push({ type: 'respot', ballId: k }); }
     }
@@ -2266,6 +2281,42 @@ function S_cleanupHandInHand() {
   game.placedInHand = false;
   game.frame = { ...game.frame, handInHand: false };
 }
+
+testCase('球被击飞出台：彩球摆回、红球计数减、不再无限送自由球', () => {
+  const sh = o => ({
+    shot: {}, firstContact: o.first ?? null, cushionContacts: [], potted: o.potted || [],
+    offTable: o.offTable || [], finalPositions: o.finalPositions || {}, durationMs: 0,
+  });
+
+  // ① 黄球出台 → 必须摆回（WPBSA 规则 7）
+  const clearing = {
+    ...newFrame(), redsLeft: 0, phase: 'colours', ballOn: 'yellow', coloursOn: COLOUR_ORDER.slice(),
+  };
+  const a = applyShotResult(clearing, sh({ first: 'yellow', offTable: ['yellow'] }), null);
+  ok(a.frame.pendingRespot.includes('yellow'), '出台的彩球必须摆回，否则目标球永久消失');
+  eq(a.frame.ballOn, 'yellow', '摆回之后下一杆仍然是黄球');
+
+  // ② 红球出台 → 不摆回，但计数必须减（规则 3(i)）
+  const b = applyShotResult(newFrame(), sh({ first: 'red-0', offTable: ['red-0'] }), null);
+  eq(b.frame.redsLeft, 14, '红球离台了，剩余红球数必须跟着减');
+  ok(!b.frame.pendingRespot.includes('red'), '红球不摆回');
+
+  // ③ 母球出台 → 手中球
+  const c = applyShotResult(newFrame(), sh({ first: 'red-0', offTable: ['cue'] }), null);
+  eq(c.frame.handInHand, true, '母球被击飞出台也是手中球');
+
+  // ④ 台上没有任何目标球时不能判“被遮挡”（否则每杆都白送自由球）
+  const noTarget = { ...clearing, ballOn: 'yellow' };
+  const d = applyShotResult(noTarget, sh({ first: 'green', finalPositions: { cue: { x: -600, z: 0 }, green: { x: 0, z: 0 } } }), null);
+  eq(d.frame.freeBall, false, '没有目标球在台上时不该判自由球');
+
+  // ⑤ 真被遮挡时仍然要判
+  const blocked = applyShotResult(clearing, sh({
+    first: 'blue',
+    finalPositions: { cue: { x: -800, z: 0 }, pink: { x: -400, z: 0 }, yellow: { x: 0, z: 0 } },
+  }), null);
+  eq(blocked.frame.freeBall, true, '真的被完全遮挡仍应判自由球');
+});
 
 /* ── 物理内核：只断言行为，不断言摩擦系数的具体数值 ── */
 
