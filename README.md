@@ -47,7 +47,7 @@ python3 -m http.server 8777
 |---|---|
 | 浏览器 | Chrome / Edge / Safari / Firefox 近两年的版本，需要 WebGL |
 | 网络 | **首次打开需要联网** —— three.js 通过 importmap 从 jsDelivr CDN 加载 |
-| 磁盘 | 一个 180KB 的 HTML 文件 |
+| 磁盘 | 一个约 190KB 的 HTML 文件 |
 
 没有其他依赖。球桌、球、球杆、台呢纹理、木纹、环境贴图、音效——**全部由代码生成**，没有任何美术或音频资源文件。
 
