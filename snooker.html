@@ -2235,6 +2235,38 @@ testCase('局终后不许再出杆（否则比分会被继续改写）', () => {
   game.frame = newFrame();
 });
 
+testCase('手中球：放下母球之后必须能出杆（且仍受 D 区规则约束）', () => {
+  const saved = game.mode;
+  game.mode = 'match';
+  game.frame = { ...newFrame(), handInHand: true };
+  const cue = tableBalls.find(b => b.id === 'cue');
+  const keep = { x: cue.x, z: cue.z, onTable: cue.onTable };
+
+  cue.onTable = false;
+  beginPlaceCueBall();
+  eq(game.placedInHand, false, '还没放球时 placedInHand 应为假');
+
+  ok(placeCueBallAt(SPOTS.brown.x - 120, 0), 'D 区内应该放得下');
+  eq(game.placedInHand, true, '放好之后 placedInHand 应为真');
+  eq(game.frame.handInHand, true, '规则上的手中球状态必须保留（裁判要用它判 D 区规则）');
+
+  // 现在必须放行，不能又被弹回摆球态
+  const res = startShot(shotFromAim(0.4));
+  ok(res, '放下母球之后 startShot 不能再返回 null');
+  if (res) play.active = false, play.result = null;
+  S_cleanupHandInHand();
+
+  cue.x = keep.x; cue.z = keep.z; cue.onTable = keep.onTable;
+  game.mode = saved;
+  game.frame = newFrame();
+});
+
+function S_cleanupHandInHand() {
+  placingCue = false;
+  game.placedInHand = false;
+  game.frame = { ...game.frame, handInHand: false };
+}
+
 /* ── 物理内核：只断言行为，不断言摩擦系数的具体数值 ── */
 
 /** 用简写摆位造一张测试台 */
@@ -3681,7 +3713,9 @@ function startShot(shot) {
     return null;
   }
   const cueBall = tableBalls.find(b => b.id === 'cue');
-  if (game.frame.handInHand || !cueBall || cueBall.onTable === false) {
+  const needsPlacement = (game.frame.handInHand && !game.placedInHand)
+    || !cueBall || cueBall.onTable === false;
+  if (needsPlacement) {
     // 手里有球（或母球已经不在台面上）时必须先把它放下，否则这一杆会空跑到永远
     beginPlaceCueBall();
     toast('先点 D 区放下母球');
@@ -3776,6 +3810,7 @@ const game = {
   best: store.get('bestBreak', 0),
   snapshot: null,                                // 上一杆前的球位与 frame
   shots: 0,
+  placedInHand: false,                           // 手中球的母球是否已经放好
   missCount: [0, 0],                             // 连续 Miss 次数（三连判负）
   fouls: [],                                     // 犯规记录（记分卡用）
   pendingMiss: null,                             // 待对手裁定的 Miss
@@ -3872,6 +3907,7 @@ function restartGame() {
   game.snapshot = null;
   game.fouls = [];
   game.missCount = [0, 0];
+  game.placedInHand = false;
   placingCue = false;
   refreshScore();
   refreshNotice();
@@ -3974,6 +4010,8 @@ function onShotSettled(res) {
   const { frame, events } = applyShotResult(frameBefore, res, layout);
   game.frame = frame;
   game.shots++;
+
+  game.placedInHand = false;                    // 这一杆的母球位置已经用掉了
 
   const foul = events.find(e => e.type === 'foul');
   if (foul) game.fouls.push({ by: foul.by, points: foul.points, reason: foul.reason });
@@ -4109,7 +4147,10 @@ function placeCueBallAt(x, z) {
   cue.x = p.x;
   cue.z = p.z;
   cue.onTable = true;
+  game.placedInHand = true;                     // 放好了，可以打了（handInHand 仍留着给裁判用）
+  placingCue = false;                           // 摆球态退出，提示文案才会切到“可以打了”
   placeMeshes(scene3d.ballMeshes);
+  refreshNotice();
   return true;
 }
 
@@ -4122,6 +4163,7 @@ function beginPlaceCueBall() {
   aim.power = 0;
   updatePowerBar();
   placingCue = true;
+  game.placedInHand = false;
   game.frame.handInHand = true;
   refreshNotice();
   return true;
@@ -4138,8 +4180,9 @@ function refreshNotice() {
   if (!el) return;
   let msg = '';
   if (placingCue) msg = '手中球：点击 D 区放下母球（右键取消）';
+  else if (game.frame.handInHand && !game.placedInHand) msg = '手中球：点 D 区放下母球';
   else if (game.frame.freeBall) msg = '自由球：这一杆任何球都算目标球';
-  else if (game.frame.handInHand) msg = '手中球：下一杆从 D 区开球';
+  else if (game.frame.handInHand) msg = '手中球：只能朝 D 区外打';
   else {
     const t = touchingBallOn(tableBalls, game.frame);
     if (t) msg = `贴球：母球贴着${labelOf(t)}，必须往反方向打`;
@@ -4161,6 +4204,7 @@ function snapshotGlobals() {
     difficulty: settings.difficulty,
     aidLevel: aids.level,
     placingCue,
+    placedInHand: game.placedInHand,
     playLast: play.last,
     scorecard: scorecardShown(),
     prompt: promptShown(),
@@ -4185,6 +4229,7 @@ function restoreGlobals(s) {
   settings.difficulty = s.difficulty;
   aids.level = s.aidLevel;
   placingCue = s.placingCue;
+  game.placedInHand = s.placedInHand;
   play.last = s.playLast;
   if (!s.scorecard) hideScorecard();
   if (!s.prompt) hidePrompt();
