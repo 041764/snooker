@@ -2737,6 +2737,59 @@ testCase('走位预览：用真实物理算出母球与目标球轨迹，防抖�
   }
 });
 
+testCase('走位预览：其它被打动的球也画出来，进袋时绿环落在袋口', () => {
+  const saved = aids.level;
+  const cue = cueBall();
+  const corner = POCKETS.find(p => p.id === 'corner-pp');
+  const savedBalls = tableBalls.map(b => ({ id: b.id, x: b.x, z: b.z, onTable: b.onTable }));
+
+  const force = () => {
+    preview.sig = '';
+    updatePreview(cue);
+    preview.lastChange = performance.now() - 5000;
+    updatePreview(cue);
+  };
+
+  try {
+    aids.level = 4;
+
+    // ① 单球直送角袋：红球摆在「母球 → 角袋」的连线上
+    for (const b of tableBalls) if (b.id !== 'cue' && b.id !== 'red-0') b.onTable = false;
+    const red = tableBalls.find(b => b.id === 'red-0');
+    red.x = cue.x + 0.8 * (corner.x - cue.x);
+    red.z = cue.z + 0.8 * (corner.z - cue.z);
+    aim.targetId = null;
+    aim.yaw = Math.atan2(corner.z - cue.z, corner.x - cue.x);
+    aim.powerPreset = 0.25;
+    force();
+
+    const res = preview.res;
+    eq(res.firstContact, 'red-0', '应先碰到红球');
+    ok(res.potted.includes('red-0'), '直球应把红球送进角袋');
+    eq(preview.potMark.visible, true, '进袋时应该显示绿环');
+    near(preview.potMark.position.x * 1000, corner.x, 1, '绿环应落在袋口 x');
+    near(preview.potMark.position.z * 1000, corner.z, 1, '绿环应落在袋口 z');
+    eq(preview.others.filter(m => m.visible).length, 0, '只动了两颗球时不该有多余的带子');
+
+    // ② 开球：十几颗球被打动，都应该画出来
+    for (const b of tableBalls) b.onTable = true;
+    resetTable(scene3d.ballMeshes);
+    aim.yaw = 0;
+    aim.powerPreset = 0.9;
+    force();
+    const many = preview.others.filter(m => m.visible).length;
+    ok(many >= 5, `开球应该画出多条带子，实际 ${many} 条`);
+    ok(many <= preview.others.length, '带子数不应超过球数');
+  } finally {
+    aids.level = saved;
+    for (const b of tableBalls) {
+      const o = savedBalls.find(x => x.id === b.id);
+      b.x = o.x; b.z = o.z; b.onTable = o.onTable;
+    }
+    hidePreview();
+  }
+});
+
 /* ── 物理内核：只断言行为，不断言摩擦系数的具体数值 ── */
 
 /** 用简写摆位造一张测试台 */
@@ -3401,7 +3454,7 @@ const CAM = Object.freeze({
 const aim = {
   yaw: 0,                 // 瞄准方向（弧度，0 = +x，朝黑球端）
   targetId: null,         // Tab 选中的目标球（null = 未选）
-  powerPreset: 0.35,      // 键盘设定的力度（Z/X 调，Enter 出杆）
+  powerPreset: 0.35,      // 键盘设定的力度（Z/X 调，Enter 出杆）；启动时由 boot 从 localStorage 恢复
   elevation: 0,           // 抬杆角（度）
   spin: { x: 0, y: 0 },   // 击球点偏移（-1..1）
   power: 0,               // 当前后拉力度（0..1）
@@ -3747,6 +3800,7 @@ function renderMagnifier(renderer) {
 const preview = {
   res: null, sig: '', lastChange: 0, dirty: false, delayMs: 180,
   cueMesh: null, objMesh: null, endRing: null, potMark: null,
+  others: [],                                    // 其它被打动的球（细带）
 };
 
 function previewSignature(cueBall) {
@@ -3832,8 +3886,16 @@ function ensurePreviewMeshes() {
   preview.potMark.visible = false;
   preview.potMark.frustumCulled = false;
 
+  // 其它被打动的球：细一点、淡一点，避免和主目标球抢眼
+  for (let i = 0; i < tableBalls.length; i++) {
+    const m = mk(0x9fb4c4);
+    m.material.opacity = 0.28;
+    preview.others.push(m);
+  }
+
   if (scene3d.scene) {
     scene3d.scene.add(preview.cueMesh, preview.objMesh, preview.endRing, preview.potMark);
+    for (const m of preview.others) scene3d.scene.add(m);
   }
 }
 
@@ -3845,6 +3907,15 @@ function hidePreview() {
   for (const k of ['cueMesh', 'objMesh', 'endRing', 'potMark']) {
     if (preview[k]) preview[k].visible = false;
   }
+  for (const m of preview.others) m.visible = false;
+}
+
+/** 路径总长（mm）。用来筛掉「几乎没动」的球 */
+function pathLength(pts) {
+  if (!pts || pts.length < 2) return 0;
+  let L = 0;
+  for (let i = 1; i < pts.length; i++) L += Math.hypot(pts[i].x - pts[i - 1].x, pts[i].z - pts[i - 1].z);
+  return L;
 }
 
 function updatePreview(cueBall) {
@@ -3893,16 +3964,35 @@ function updatePreview(cueBall) {
     if (cueEnd) preview.endRing.position.set(m(cueEnd.x), m(1.6), m(cueEnd.z));
   }
 
-  // 目标球是否进袋
+  // 目标球进袋：在**袋口**画一个绿环（比标在球上更能说明进哪个袋）
   const potted = res.firstContact && res.potted.includes(res.firstContact);
   if (preview.potMark) {
     preview.potMark.visible = !!potted;
     if (potted) {
-      const o = res.finalPositions[res.firstContact];
-      const ball = tableBalls.find(b => b.id === res.firstContact);
-      preview.potMark.position.set(m(ball ? ball.x : 0), m(1.8), m(ball ? ball.z : 0));
+      const pid = res.pocketOf ? res.pocketOf[res.firstContact] : null;
+      const pocket = POCKETS.find(p => p.id === pid);
+      if (pocket) preview.potMark.position.set(m(pocket.x), m(2.2), m(pocket.z));
+      else preview.potMark.visible = false;
     }
   }
+
+  // 其它被打动的球（开球时十几条），动得少的不要
+  let k = 0;
+  for (const b of tableBalls) {
+    if (b.id === 'cue' || b.id === res.firstContact) continue;
+    if (b.onTable === false) continue;
+    const mesh = preview.others[k];
+    if (!mesh) break;
+    const pts = trackPath(res, b.id);
+    if (!pts || pathLength(pts) < 30) { mesh.visible = false; k++; continue; }
+    const g = ribbonGeometry(pts, 1.3, y - 0.5);
+    if (!g) { mesh.visible = false; k++; continue; }
+    mesh.geometry.dispose();
+    mesh.geometry = g;
+    mesh.visible = true;
+    k++;
+  }
+  for (; k < preview.others.length; k++) preview.others[k].visible = false;
 }
 
 /** 每帧刷新球杆：出杆中、俯视模式、或母球不在了就隐藏 */
@@ -4339,6 +4429,7 @@ function aimRate() {
 function nudgePowerPreset(sign, coarse) {
   const step = coarse ? 0.1 : 0.01;
   aim.powerPreset = CLAMP(+(aim.powerPreset + sign * step).toFixed(4), PULL.minPower, 1);
+  store.set('powerPreset', aim.powerPreset);
   updatePowerBar();
   return aim.powerPreset;
 }
@@ -5699,6 +5790,11 @@ function boot() {
   scene3d.scene = scene;
   initMagnifier();
   initPreview();
+  // aim 的字面量在 store 之前声明，不能在那里读 localStorage；在这里恢复
+  const savedPreset = store.get('powerPreset', null);
+  if (typeof savedPreset === 'number' && savedPreset >= PULL.minPower && savedPreset <= 1) {
+    aim.powerPreset = savedPreset;
+  }
   scene3d.cueGroup = cueGroup;
   scene3d.aimLines = aimLines;
   refreshScore();
@@ -5963,7 +6059,7 @@ function boot() {
     thicknessLabel, nudgeThickness, aimRate, cancelCharge, cueBall, targetRings, refreshAimReadout,
     mag, initMagnifier, updateMagnifier, renderMagnifier, nudgePowerPreset, AID_LEVELS,
     DRILLS, nextDrill, toggleKeepTable, restoreCueAfterMiss, hideAllReds, placeBall,
-    preview, initPreview, updatePreview, trackPath, ribbonGeometry, previewSignature, hidePreview,
+    preview, initPreview, updatePreview, trackPath, ribbonGeometry, previewSignature, hidePreview, pathLength,
     toggleHelp, hideHelp, helpShown,
     orbit, PRESETS, applyPreset, detachToOrbit, retargetOrbit, toggleOrbitFocus, returnToFollow,
     CUE, PULL, AIM, powerFromPull, applyAimDelta, charge, held, poseCue, shotFromAim,
