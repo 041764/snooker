@@ -101,6 +101,10 @@
     background-size: 100% 94px; background-position: bottom;
     transition: height .04s linear;
   }
+  #powertick {
+    position: absolute; left: -3px; right: -3px; height: 2px; margin-bottom: -1px;
+    background: #e8f4ff; box-shadow: 0 0 4px rgba(0,0,0,.8); pointer-events: none;
+  }
   #powerpct {
     position: absolute; left: 0; right: 0; bottom: -17px; text-align: center;
     font-size: 10px; color: #78899a; font-variant-numeric: tabular-nums;
@@ -115,6 +119,18 @@
   }
   body.locked #crosshair { display: block; }
   body.locked { cursor: none; }
+  /* 接触点放大镜的取景框（画面由 WebGL 画在同一个位置） */
+  #magframe {
+    position: fixed; right: 18px; bottom: 18px; width: 240px; height: 240px;
+    border: 1px solid #3a4753; border-radius: 6px; box-shadow: 0 0 0 1px rgba(0,0,0,.6);
+    display: none; pointer-events: none; z-index: 3;
+  }
+  #magframe.show { display: block; }
+  #magframe span {
+    position: absolute; left: 8px; top: 6px; font-size: 10.5px; letter-spacing: .08em;
+    color: #cfe6f5; text-shadow: 0 1px 3px rgba(0,0,0,.9);
+  }
+
   /* 眼高标尺：0 = 台面，方便对比不同姿势趴得多低 */
   #gauge {
     position: fixed; right: 16px; top: 50%; transform: translateY(-50%);
@@ -200,7 +216,7 @@
 <canvas id="scene"></canvas>
 <div id="hud">
   <div id="spinpad" title="拖动设置击球点 · 双击归零"><i id="spindot"></i></div>
-  <div id="powerbar" title="力量"><i id="powerfill"></i><span id="powerpct">0%</span></div>
+  <div id="powerbar" title="力量"><i id="powerfill"></i><i id="powertick"></i><span id="powerpct">0%</span></div>
   <div id="hudtext">
     <div>抬杆 <b id="elevreadout">0°</b></div>
     <div>击球点 <b id="spinreadout">中杆</b></div>
@@ -215,6 +231,7 @@
   <span class="mode" id="modelabel">练习</span>
   <span id="scorebody"></span>
 </div>
+<div id="magframe"><span>接触点 ×6</span></div>
 <div id="notice"></div>
 <div id="gauge">
   <div class="track"></div>
@@ -2186,8 +2203,10 @@ testCase('辅助线档位：无 → 出球线 → +幽灵球 → 无，且记住
   aids.level = 0;
   eq(toggleAidLine(), 1, '第一档是出球线');
   eq(toggleAidLine(), 2, '第二档加幽灵球');
-  eq(toggleAidLine(), 0, '第三下关掉');
+  eq(toggleAidLine(), 3, '第三档加接触点放大镜');
+  eq(toggleAidLine(), 0, '第四下关掉');
   eq(aidLabel(), '关闭', '文案应跟着档位');
+  eq(AID_LEVELS, 4, '共四档');
   aids.level = saved;
   store.set('aidLevel', saved);
 });
@@ -2456,6 +2475,60 @@ testCase('取消蓄力：右键 / Esc 之后状态必须完全归零（修卡死
 
   eq(cancelCharge(), false, '没在蓄力时取消应返回 false');
   eq(cancelCharge(), false, '重复取消不应再报 true');
+});
+
+testCase('接触点放大镜：只在第 3 档且瞄准线上有球时才显示', () => {
+  const saved = aids.level;
+  const cue = cueBall();
+  const t = tableBalls.find(b => b.id === 'red-0');
+  const savedPos = { x: t.x, z: t.z };
+
+  try {
+    // 摆一个干净的两球局面：母球 + 正前方一颗红球
+    for (const b of tableBalls) if (b.id !== 'cue' && b.id !== 'red-0') b.onTable = false;
+    t.x = cue.x + 900; t.z = cue.z;
+    aim.yaw = 0;
+    aim.targetId = null;
+
+    aids.level = 2;
+    updateMagnifier(cue);
+    eq(mag.visible, false, '第 2 档不该出现放大镜');
+
+    aids.level = 3;
+    updateMagnifier(cue);
+    eq(mag.visible, true, '第 3 档且线上有球时应该出现');
+    near(mag.cam.position.y * 1000, mag.height, 1e-6, '放大镜应从正上方俯视');
+    // 画面中心应在两颗球心连线的中点附近
+    near(mag.cam.position.x * 1000, (cue.x + 900 + cue.x + 900 - T.ballDiameter) / 2, 60, '应大致对准接触处');
+
+    // 瞄准线上没有球（朝空处打）→ 不显示
+    aim.yaw = Math.PI;
+    updateMagnifier(cue);
+    eq(mag.visible, false, '线上没有球时不该显示空窗');
+  } finally {
+    aids.level = saved;
+    t.x = savedPos.x; t.z = savedPos.z;
+    for (const b of tableBalls) b.onTable = true;
+    updateMagnifier(cue);
+  }
+});
+
+testCase('力度预设：Z / X 每次 ±1%（Shift ±10%），夹在最小力度与满力之间', () => {
+  const saved = aim.powerPreset;
+  try {
+    aim.powerPreset = 0.5;
+    near(nudgePowerPreset(1, false), 0.51, 1e-9, 'X 应 +1%');
+    near(nudgePowerPreset(-1, false), 0.50, 1e-9, 'Z 应 -1%');
+    near(nudgePowerPreset(1, true), 0.60, 1e-9, 'Shift+X 应 +10%');
+    near(nudgePowerPreset(-1, true), 0.50, 1e-9, 'Shift+Z 应 -10%');
+
+    aim.powerPreset = 0.99;
+    eq(nudgePowerPreset(1, true), 1, '不应超过满力');
+    aim.powerPreset = PULL.minPower;
+    eq(nudgePowerPreset(-1, true), PULL.minPower, '不应低于最小力度');
+  } finally {
+    aim.powerPreset = saved;
+  }
 });
 
 /* ── 物理内核：只断言行为，不断言摩擦系数的具体数值 ── */
@@ -3122,6 +3195,7 @@ const CAM = Object.freeze({
 const aim = {
   yaw: 0,                 // 瞄准方向（弧度，0 = +x，朝黑球端）
   targetId: null,         // Tab 选中的目标球（null = 未选）
+  powerPreset: 0.35,      // 键盘设定的力度（Z/X 调，Enter 出杆）
   elevation: 0,           // 抬杆角（度）
   spin: { x: 0, y: 0 },   // 击球点偏移（-1..1）
   power: 0,               // 当前后拉力度（0..1）
@@ -3403,6 +3477,62 @@ function updateTargetRings(targetRings, ringLegalMat, ringSelMat) {
   }
 }
 
+/* ── 接触点放大镜（可玩性优化第二批）──
+   长台的目标球只有 11–15px 宽，肉眼判不出薄厚。这里用一台独立的窄视场相机
+   俯视「母球撞上目标球的那一刻」，画到右下角的小窗里。
+   瞄准方向朝屏幕上方，这样看图和看台面一致。 */
+
+const mag = { cam: null, size: 240, margin: 18, visible: false, height: 400, fov: 12 };
+
+/** 惰性创建：?test 页面不跑 boot()，但用例要能验放大镜 */
+function ensureMagCam() {
+  if (!mag.cam) mag.cam = new THREE.PerspectiveCamera(mag.fov, 1, 0.02, 4);
+  return mag.cam;
+}
+
+function initMagnifier() {
+  ensureMagCam();
+}
+
+function updateMagnifier(cueBall) {
+  const cam = ensureMagCam();
+  const frameEl = document.getElementById('magframe');
+  let contact = null, dir = null, obj = null;
+
+  if (aids.level >= 3 && !play.active && !!cueBall && cueBall.onTable !== false) {
+    dir = shotDirection({ yaw: aim.yaw, spin: aim.spin, elevation: aim.elevation });
+    const hit = firstHit(cueBall, dir, tableBalls);
+    if (hit.ballId) {
+      obj = tableBalls.find(b => b.id === hit.ballId) || null;
+      if (obj) contact = { x: cueBall.x + dir.x * hit.dist, z: cueBall.z + dir.z * hit.dist };
+    }
+  }
+
+  mag.visible = !!contact;
+  if (frameEl) frameEl.classList.toggle('show', mag.visible);
+  if (!mag.visible) return;
+
+  // 对准两颗球心连线的中点，两颗球都落在画面里
+  const cx = obj ? (contact.x + obj.x) / 2 : contact.x;
+  const cz = obj ? (contact.z + obj.z) / 2 : contact.z;
+  cam.position.set(m(cx), m(mag.height), m(cz));
+  cam.up.set(dir.x, 0, dir.z);
+  cam.lookAt(m(cx), m(BALL_R), m(cz));
+}
+
+function renderMagnifier(renderer) {
+  if (!mag.visible || !mag.cam || !scene3d.scene) return;
+  const w = mag.size, h = mag.size, mg = mag.margin;
+  const x = window.innerWidth - w - mg;
+  const y = mg;                                  // three 的 viewport 原点在左下
+  renderer.setScissorTest(true);
+  renderer.setViewport(x, y, w, h);
+  renderer.setScissor(x, y, w, h);
+  renderer.render(scene3d.scene, mag.cam);
+  renderer.setScissorTest(false);
+  renderer.setViewport(0, 0, window.innerWidth, window.innerHeight);
+}
+
 /** 每帧刷新球杆：出杆中、俯视模式、或母球不在了就隐藏 */
 function updateCue(cueGroup, cueBall) {
   if (!cueGroup) return;
@@ -3433,7 +3563,7 @@ const store = {
   },
 };
 
-const aids = { level: store.get('aidLevel', 1) };   // 0 无 / 1 出球细线 / 2 + 幽灵球
+const aids = { level: store.get('aidLevel', 1) };   // 0 无 / 1 出球线 / 2 +幽灵球 / 3 +接触点放大镜
 
 /* ── 袋口宽容度三档（票 10）
    只影响两件事：袋口有效开口（mouthBonus，mm）与库边弹性。
@@ -3578,14 +3708,16 @@ function updateAimLines(aimLines, cueBall, balls) {
   }
 }
 
-/** 辅助线档位循环（`L`）：无 → 细线 → 细线 + 幽灵球 → 无 */
+/** 辅助线档位循环（`L`）：无 → 出球线 → +幽灵球 → +接触点放大镜 → 无
+    默认停在「出球线」，与 M2 关口时定的基调一致；放大镜要按到第 3 档才出现。 */
+const AID_LEVELS = 4;
 function toggleAidLine() {
-  aids.level = (aids.level + 1) % 3;
+  aids.level = (aids.level + 1) % AID_LEVELS;
   store.set('aidLevel', aids.level);
   return aids.level;
 }
 
-const aidLabel = () => ['关闭', '出球线', '出球线 + 幽灵球'][aids.level] || '关闭';
+const aidLabel = () => ['关闭', '出球线', '出球线 + 幽灵球', '出球线 + 幽灵球 + 接触点放大镜'][aids.level] || '关闭';
 
 /** 底部一闪而过的提示（切机位、开关辅助线时给个回馈） */
 let toastTimer = 0;
@@ -3602,10 +3734,12 @@ function toast(msg) {
 function updatePowerBar() {
   const fill = document.getElementById('powerfill');
   const pct = document.getElementById('powerpct');
+  const tick = document.getElementById('powertick');
+  if (tick) tick.style.bottom = `${CLAMP(aim.powerPreset, 0, 1) * 100}%`;
   if (!fill) return;
   const p = charge.active ? CLAMP(aim.power, 0, 1) : 0;
   fill.style.height = `${p * 100}%`;
-  if (pct) pct.textContent = `${Math.round(p * 100)}%`;
+  if (pct) pct.textContent = charge.active ? `${Math.round(p * 100)}%` : `预设 ${Math.round(aim.powerPreset * 100)}%`;
 }
 
 /** 眼高标尺：0 = 台面，最高量到 600mm（超过就顶到头，数字仍给真值） */
@@ -3825,6 +3959,14 @@ function aimRate() {
   const inner = T.ballDiameter, outer = T.ballDiameter * 4;
   const t = CLAMP((outer - perp) / (outer - inner), 0, 1);
   return AIM.radPerPx + (fine - AIM.radPerPx) * t;
+}
+
+/** Z / X：调整键盘力度预设（Shift 时 ±10%） */
+function nudgePowerPreset(sign, coarse) {
+  const step = coarse ? 0.1 : 0.01;
+  aim.powerPreset = CLAMP(+(aim.powerPreset + sign * step).toFixed(4), PULL.minPower, 1);
+  updatePowerBar();
+  return aim.powerPreset;
 }
 
 /** 取消正在进行的蓄力（右键 / Esc / pointercancel）。只复位状态，不出杆。 */
@@ -4197,7 +4339,7 @@ function updatePlayback(dtMs, ballMeshes) {
    撤销（Backspace）只在练习模式生效：回到上一杆前的球位与分数。 */
 
 /* 场景对象登记处：会话层需要拿它来复位球位 */
-const scene3d = { ballMeshes: null, cueGroup: null, aimLines: null };
+const scene3d = { scene: null, ballMeshes: null, cueGroup: null, aimLines: null };
 
 const game = {
   mode: 'practice',                              // 'practice' | 'match'
@@ -5014,6 +5156,8 @@ function boot() {
   const camera = new THREE.PerspectiveCamera(CAM.fov, window.innerWidth / window.innerHeight, CAM.near, 60);
   const { scene, ballMeshes, cueGroup, aimLines, targetRings, ringLegalMat, ringSelMat } = buildScene(renderer);
   scene3d.ballMeshes = ballMeshes;
+  scene3d.scene = scene;
+  initMagnifier();
   scene3d.cueGroup = cueGroup;
   scene3d.aimLines = aimLines;
   refreshScore();
@@ -5127,6 +5271,17 @@ function boot() {
       else toast('这一杆没有可打的目标球');
       return;
     }
+    // Z / X：键盘力度预设 ±1%（Shift ±10%）；Enter 按预设出杆
+    if (e.key === 'z' || e.key === 'Z' || e.key === 'x' || e.key === 'X') {
+      const v = nudgePowerPreset((e.key === 'x' || e.key === 'X') ? 1 : -1, e.shiftKey);
+      toast(`力度预设 ${Math.round(v * 100)}%`);
+      return;
+    }
+    if (e.key === 'Enter') {
+      const r = startShot(shotFromAim(aim.powerPreset));
+      if (r) toast(`按预设 ${Math.round(aim.powerPreset * 100)}% 出杆`);
+      return;
+    }
     // Q / E：厚薄微调，接触点每次移动固定 2mm
     if (e.key === 'q' || e.key === 'Q' || e.key === 'e' || e.key === 'E') {
       const off = nudgeThickness((e.key === 'e' || e.key === 'E') ? 1 : -1);
@@ -5202,8 +5357,10 @@ function boot() {
     updateAimLines(aimLines, cueBallOf(), tableBalls);
     updateTargetRings(targetRings, ringLegalMat, ringSelMat);
     refreshAimReadout();
+    updateMagnifier(cueBallOf());
     refreshNotice();
     renderer.render(scene, camera);
+    renderMagnifier(renderer);
 
     if (firstFrame) {
       firstFrame = false;
@@ -5232,6 +5389,7 @@ function boot() {
     CAM, aim, view, aimPose, overheadPose, currentPose, toggleView,
     legalTargets, selectedTarget, selectNextTarget, clearTarget, contactOffsetMm,
     thicknessLabel, nudgeThickness, aimRate, cancelCharge, cueBall, targetRings, refreshAimReadout,
+    mag, initMagnifier, updateMagnifier, renderMagnifier, nudgePowerPreset, AID_LEVELS,
     orbit, PRESETS, applyPreset, detachToOrbit, retargetOrbit, toggleOrbitFocus, returnToFollow,
     CUE, PULL, AIM, powerFromPull, applyAimDelta, charge, held, poseCue, shotFromAim,
     spinFromDisc, tipOffsetMm, clampSpin, squirtAngle, shotDirection, aimLines, refreshHud, bindSpinPad, paintSpinPad,
