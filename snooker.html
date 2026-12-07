@@ -225,7 +225,7 @@
     <div>厚薄 <b id="thickreadout">—</b></div>
   </div>
 </div>
-<div id="hint"><b>Tab 选目标球 · Q/E 调厚薄 · 右键取消蓄力</b> · 鼠标瞄准（Shift 细调） · 左键后拉蓄力，松手出杆 · ⌘/Ctrl+滚轮或上下滑 抬杆 · Alt+滚轮 眼高 · 滚轮 距离 · 右键拖拽环绕 · F 换环绕中心 · 1–5 机位 · C 回杆后 · 空格俯视 · 方向键调塞盘 · L 辅助线 · H 手中球 · M 切模式 · G 认输 · [ ] 音量 · V 静音 · Backspace 撤销 · R 重开 · 点画面锁定鼠标，<b>Esc</b> 解锁 · <a href="?test">?test</a></div>
+<div id="hint"><b>Tab 选目标球 · Q/E 调厚薄 · Z/X+Enter 键盘出杆 · 右键取消蓄力</b> · K 保留台面 · N 换球型 · 鼠标瞄准（Shift 细调） · 左键后拉蓄力，松手出杆 · ⌘/Ctrl+滚轮或上下滑 抬杆 · Alt+滚轮 眼高 · 滚轮 距离 · 右键拖拽环绕 · F 换环绕中心 · 1–5 机位 · C 回杆后 · 空格俯视 · 方向键调塞盘 · L 辅助线 · H 手中球 · M 切模式 · G 认输 · [ ] 音量 · V 静音 · Backspace 撤销 · R 重开 · 点画面锁定鼠标，<b>Esc</b> 解锁 · <a href="?test">?test</a></div>
 <div id="boot"><span>正在搭台</span><span class="err" id="boot-err"></span></div>
 <div id="score">
   <span class="mode" id="modelabel">练习</span>
@@ -2531,6 +2531,88 @@ testCase('力度预设：Z / X 每次 ±1%（Shift ±10%），夹在最小力度
   }
 });
 
+testCase('五个固定球型：都能摆出来、无重叠、红球数与台面一致', () => {
+  const savedDrill = game.drill;
+  try {
+    game.mode = 'practice';
+    for (let i = 0; i < DRILLS.length; i++) {
+      game.drill = i;
+      DRILLS[i].apply();
+      placeMeshes(scene3d.ballMeshes);
+
+      const onTable = tableBalls.filter(b => b.onTable !== false);
+      const reds = onTable.filter(b => b.kind === 'red').length;
+      eq(game.frame.redsLeft, reds, `${DRILLS[i].label}：redsLeft 应与台面红球数一致`);
+
+      const cue = tableBalls.find(b => b.id === 'cue');
+      ok(cue.onTable !== false, `${DRILLS[i].label}：母球必须在台上`);
+
+      for (let a = 0; a < onTable.length; a++) {
+        for (let b = a + 1; b < onTable.length; b++) {
+          const p = onTable[a], q = onTable[b];
+          ok(Math.hypot(p.x - q.x, p.z - q.z) >= T.ballDiameter - 1e-6,
+            `${DRILLS[i].label}：${p.id} 与 ${q.id} 重叠`);
+        }
+      }
+      for (const b of onTable) {
+        ok(Math.abs(b.x) + BALL_R <= HALF_L + 1e-6 && Math.abs(b.z) + BALL_R <= HALF_W + 1e-6,
+          `${DRILLS[i].label}：${b.id} 越出台面`);
+      }
+    }
+  } finally {
+    game.drill = savedDrill;
+    DRILLS[0].apply();
+    placeMeshes(scene3d.ballMeshes);
+  }
+});
+
+testCase('保留台面：失误后对象球留在原地，只有母球回到出杆前的位置', () => {
+  const savedMode = game.mode, savedKeep = game.keepTable;
+  try {
+    game.mode = 'practice';
+    game.keepTable = true;
+    DRILLS[0].apply();
+    placeMeshes(scene3d.ballMeshes);
+
+    const cue = tableBalls.find(b => b.id === 'cue');
+    const red = tableBalls.find(b => b.id === 'red-0');
+    const cueStart = { x: cue.x, z: cue.z };
+    const redStart = { x: red.x, z: red.z };
+
+    // 出杆前存快照，然后让母球把一颗红球打走、同时母球自己落袋
+    game.snapshot = {
+      balls: tableBalls.map(b => ({ id: b.id, x: b.x, z: b.z, onTable: b.onTable !== false })),
+      frame: cloneFrame(game.frame),
+    };
+    red.x = 400; red.z = 300;
+    cue.onTable = false;                        // 母球落袋
+
+    game.frame = { ...game.frame, turn: 1 };     // 模拟裁判已经换手
+    const before = { redX: red.x, redZ: red.z };
+
+    // 走练习分支的保留台面逻辑
+    const { events } = applyShotResult(game.frame, {
+      shot: {}, firstContact: 'red-0', cushionContacts: [], potted: ['cue'], offTable: [],
+      finalPositions: {}, durationMs: 0,
+    }, game.snapshot.balls);
+    ok(events.some(e => e.type === 'foul'), '母球落袋应判犯规');
+
+    ok(restoreCueAfterMiss(), '母球应该被放回');
+    const cueNow = tableBalls.find(b => b.id === 'cue');
+    eq(cueNow.onTable, true, '母球应回到台上');
+    near(cueNow.x, cueStart.x, 1e-9, '母球 x 应回到出杆前');
+    near(cueNow.z, cueStart.z, 1e-9, '母球 z 应回到出杆前');
+    near(red.x, before.redX, 1e-9, '对象球不该被重摆');
+    near(red.z, before.redZ, 1e-9, '对象球不该被重摆');
+    ok(Math.hypot(red.x - redStart.x, red.z - redStart.z) > 1, '对象球确实被打动过（对照用）');
+  } finally {
+    game.mode = savedMode;
+    game.keepTable = savedKeep;
+    DRILLS[0].apply();
+    placeMeshes(scene3d.ballMeshes);
+  }
+});
+
 /* ── 物理内核：只断言行为，不断言摩擦系数的具体数值 ── */
 
 /** 用简写摆位造一张测试台 */
@@ -4348,6 +4430,8 @@ const game = {
   snapshot: null,                                // 上一杆前的球位与 frame
   shots: 0,
   placedInHand: false,                           // 手中球的母球是否已经放好
+  keepTable: false,                              // 练习：失误后保留台面（K）
+  drill: 0,                                      // 当前球型（N 循环）
   missCount: [0, 0],                             // 连续 Miss 次数（三连判负）
   fouls: [],                                     // 犯规记录（记分卡用）
   pendingMiss: null,                             // 待对手裁定的 Miss
@@ -4454,6 +4538,8 @@ function restartGame() {
 /** 切换模式（练习 ⇄ 热座），会重开一局 */
 function setMode(mode) {
   game.mode = mode;
+  game.drill = 0;
+  game.keepTable = false;
   game.missCount = [0, 0];
   game.fouls = [];
   hideScorecard();
@@ -4533,6 +4619,127 @@ function isMissShot(frameBefore, res, layout) {
   // 贴球时把母球打走 = 已经碰到那颗球，不算空杆 / Miss
   if (touchingBallOn(layout, frameBefore)) return false;
   return hasDirectPath(cue, layout, id => isOn(frameBefore, id));
+}
+
+/* ── 可玩性优化第三批：练习保留台面 + 固定球型 ── */
+
+/** 失误后把母球放回出杆前的位置（原位被占就退到 D 区找空位）。
+    对象球保持这一杆打完后的样子 —— 这样可以反复练同一类球。 */
+function restoreCueAfterMiss() {
+  const snap = game.snapshot;
+  const cue = tableBalls.find(b => b.id === 'cue');
+  if (!snap || !cue) return false;
+  const saved = snap.balls.find(b => b.id === 'cue');
+  if (!saved) return false;
+
+  let p = { x: saved.x, z: saved.z };
+  if (!spotFree(p.x, p.z, 'cue')) {
+    p = clampToD(p.x, p.z);
+    if (!spotFree(p.x, p.z, 'cue')) {
+      let found = null;
+      for (let r = 0; r <= T.dRadius - BALL_R && !found; r += 6) {
+        for (let a = 0; a < 6.283 && !found; a += 0.25) {
+          const q = clampToD(BAULK_X - r * Math.cos(a), r * Math.sin(a));
+          if (spotFree(q.x, q.z, 'cue')) found = q;
+        }
+      }
+      p = found || p;
+    }
+  }
+  cue.x = p.x;
+  cue.z = p.z;
+  cue.onTable = true;
+  placeMeshes(scene3d.ballMeshes);
+  return true;
+}
+
+const hideAllReds = () => { for (const b of tableBalls) if (b.kind === 'red') b.onTable = false; };
+
+function placeBall(id, x, z) {
+  const b = tableBalls.find(t => t.id === id);
+  if (!b) return;
+  b.x = x;
+  b.z = z;
+  b.onTable = true;
+}
+
+/** 固定球型（练习用）。每个都从标准摆位改出来，改完重置分数。 */
+const DRILLS = Object.freeze([
+  {
+    id: 'break', label: '开球',
+    apply() { resetTable(scene3d.ballMeshes); game.frame = newFrame(); },
+  },
+  {
+    id: 'long', label: '长台进攻',
+    apply() {
+      resetTable(scene3d.ballMeshes);
+      hideAllReds();
+      placeBall('red-0', 1620, 740);
+      placeBall('red-1', 1620, -740);
+      placeBall('red-2', 1250, 520);
+      placeBall('cue', -1247.5, 0);
+      game.frame = { ...newFrame(), redsLeft: 3 };
+    },
+  },
+  {
+    id: 'frozen', label: '贴库球',
+    apply() {
+      resetTable(scene3d.ballMeshes);
+      hideAllReds();
+      placeBall('red-0', 800, HALF_W - BALL_R);       // 贴顶库
+      placeBall('red-1', -300, -(HALF_W - BALL_R));   // 贴底库
+      placeBall('cue', -400, 300);
+      game.frame = { ...newFrame(), redsLeft: 2 };
+    },
+  },
+  {
+    id: 'snooker', label: '解斯诺克',
+    apply() {
+      resetTable(scene3d.ballMeshes);
+      hideAllReds();
+      for (let i = 0; i < 6; i++) placeBall('red-' + i, 700 + (i % 3) * 55, (i - 2.5) * 55);
+      placeBall('cue', 1700, 0);                      // 躲在黑球后面
+      game.frame = { ...newFrame(), redsLeft: 6 };
+    },
+  },
+  {
+    id: 'clear', label: '清彩',
+    apply() {
+      resetTable(scene3d.ballMeshes);
+      hideAllReds();
+      placeBall('cue', -1247.5, 0);
+      game.frame = {
+        ...newFrame(), redsLeft: 0, phase: 'colours', ballOn: 'yellow',
+        coloursOn: COLOUR_ORDER.slice(),
+      };
+    },
+  },
+]);
+
+/** N：切到下一个球型。只在练习模式有效。 */
+function nextDrill() {
+  if (!isPractice()) { toast('球型只在练习模式里有（按 M 切回练习）'); return null; }
+  game.drill = (game.drill + 1) % DRILLS.length;
+  const d = DRILLS[game.drill];
+  d.apply();
+  game.snapshot = null;
+  game.placedInHand = false;
+  placingCue = false;
+  clearTarget();
+  placeMeshes(scene3d.ballMeshes);
+  refreshScore();
+  refreshNotice();
+  markReady();
+  return d;
+}
+
+/** K：练习模式「保留台面」开关 */
+function toggleKeepTable() {
+  if (!isPractice()) { toast('保留台面只在练习模式里有'); return null; }
+  game.keepTable = !game.keepTable;
+  store.set('keepTable', game.keepTable);
+  refreshScore();
+  return game.keepTable;
 }
 
 /** 回放结束后的结算：接上裁判，按模式分流 */
@@ -4625,10 +4832,21 @@ function onShotSettled(res) {
 
   /* ── 练习模式：失误或犯规就结杆重开 ── */
   if (frame.turn !== 0) {
-    if (foul) toast(`犯规：${foul.reason} · 罚 ${foul.points}`);
-    else if (breakBefore > 0) toast(`单杆 ${breakBefore} 分 · 重开`);
-    else toast('这一杆没进 · 重开');
-    restartGame();
+    if (game.keepTable) {
+      // 保留台面：对象球留在原地，母球放回出杆前的位置，单杆清零继续打
+      restoreCueAfterMiss();
+      const f2 = cloneFrame(game.frame);
+      f2.turn = 0;
+      f2.players[0].break = 0;
+      f2.handInHand = false;                 // 母球已经放回台面了，不需要再摆
+      game.frame = f2;
+      toast(foul ? `犯规：${foul.reason} · 母球已放回` : '这一杆没进 · 母球已放回');
+    } else {
+      if (foul) toast(`犯规：${foul.reason} · 罚 ${foul.points}`);
+      else if (breakBefore > 0) toast(`单杆 ${breakBefore} 分 · 重开`);
+      else toast('这一杆没进 · 重开');
+      restartGame();
+    }
   }
   refreshScore();
 }
@@ -4745,6 +4963,9 @@ function snapshotGlobals() {
     placedInHand: game.placedInHand,
     aimYaw: aim.yaw,
     aimTarget: aim.targetId,
+    aimPreset: aim.powerPreset,
+    keepTable: game.keepTable,
+    drill: game.drill,
     chargeActive: charge.active,
     chargePull: charge.pull,
     playLast: play.last,
@@ -4774,6 +4995,9 @@ function restoreGlobals(s) {
   game.placedInHand = s.placedInHand;
   aim.yaw = s.aimYaw;
   aim.targetId = s.aimTarget;
+  aim.powerPreset = s.aimPreset;
+  game.keepTable = s.keepTable;
+  game.drill = s.drill;
   charge.active = s.chargeActive;
   charge.pull = s.chargePull;
   play.last = s.playLast;
@@ -4804,10 +5028,13 @@ function refreshScore() {
     return;
   }
 
+  const flags = [];
+  if (game.keepTable) flags.push('<span class="stat">保留台面</span>');
+  if (game.drill) flags.push(`<span class="stat">球型 ${DRILLS[game.drill].label}</span>`);
   body.innerHTML =
     `<span>单杆 <b>${f.players[0].break}</b></span>`
     + `<span class="best">最佳 <b>${game.best}</b></span>`
-    + `<span>${tail}</span>` + stat;
+    + `<span>${tail}</span>` + stat + flags.join('');
 }
 
 /* ════════════════ 10 · 台面之声 ════════════════
@@ -5298,6 +5525,17 @@ function boot() {
       toast(toggleMute() ? '静音' : `音量 ${Math.round(audio.volume * 100)}%`);
       return;
     }
+    // K 练习：保留台面；N 练习：切球型
+    if (e.key === 'k' || e.key === 'K') {
+      const on = toggleKeepTable();
+      if (on != null) toast(on ? '保留台面：开（失误后只放回母球）' : '保留台面：关（失误重摆）');
+      return;
+    }
+    if (e.key === 'n' || e.key === 'N') {
+      const d = nextDrill();
+      if (d) toast(`球型：${d.label}`);
+      return;
+    }
     // M 切模式（练习 ⇄ 热座）
     if (e.key === 'm' || e.key === 'M') {
       setMode(game.mode === 'match' ? 'practice' : 'match');
@@ -5390,6 +5628,7 @@ function boot() {
     legalTargets, selectedTarget, selectNextTarget, clearTarget, contactOffsetMm,
     thicknessLabel, nudgeThickness, aimRate, cancelCharge, cueBall, targetRings, refreshAimReadout,
     mag, initMagnifier, updateMagnifier, renderMagnifier, nudgePowerPreset, AID_LEVELS,
+    DRILLS, nextDrill, toggleKeepTable, restoreCueAfterMiss, hideAllReds, placeBall,
     orbit, PRESETS, applyPreset, detachToOrbit, retargetOrbit, toggleOrbitFocus, returnToFollow,
     CUE, PULL, AIM, powerFromPull, applyAimDelta, charge, held, poseCue, shotFromAim,
     spinFromDisc, tipOffsetMm, clampSpin, squirtAngle, shotDirection, aimLines, refreshHud, bindSpinPad, paintSpinPad,
