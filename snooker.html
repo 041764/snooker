@@ -119,6 +119,24 @@
   }
   body.locked #crosshair { display: block; }
   body.locked { cursor: none; }
+  /* 帮助浮层（? 键） */
+  #help {
+    position: fixed; inset: 0; display: none; place-content: center; z-index: 9;
+    background: rgba(4,6,10,.78); backdrop-filter: blur(3px);
+  }
+  #help.show { display: grid; }
+  #help .panel {
+    width: min(760px, 92vw); max-height: 86vh; overflow: auto;
+    padding: 22px 26px; border-radius: 12px;
+    background: #0d1319; border: 1px solid #26313c; box-shadow: 0 24px 60px rgba(0,0,0,.6);
+  }
+  #help h2 { margin: 0 0 14px; font-size: 14px; letter-spacing: .14em; color: #8ea3b4; font-weight: 600; }
+  #help h3 { margin: 16px 0 6px; font-size: 12px; letter-spacing: .08em; color: #5f7181; font-weight: 600; }
+  #help dl { margin: 0; display: grid; grid-template-columns: max-content 1fr; gap: 4px 16px; font-size: 12.5px; }
+  #help dt { color: #cfe6f5; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  #help dd { margin: 0; color: #8b9dab; }
+  #help .close { margin-top: 18px; font-size: 11.5px; color: #4f5f6c; letter-spacing: .06em; }
+
   /* 接触点放大镜的取景框（画面由 WebGL 画在同一个位置） */
   #magframe {
     position: fixed; right: 18px; bottom: 18px; width: 240px; height: 240px;
@@ -225,13 +243,57 @@
     <div>厚薄 <b id="thickreadout">—</b></div>
   </div>
 </div>
-<div id="hint"><b>Tab 选目标球 · Q/E 调厚薄 · Z/X+Enter 键盘出杆 · 右键取消蓄力</b> · K 保留台面 · N 换球型 · 鼠标瞄准（Shift 细调） · 左键后拉蓄力，松手出杆 · ⌘/Ctrl+滚轮或上下滑 抬杆 · Alt+滚轮 眼高 · 滚轮 距离 · 右键拖拽环绕 · F 换环绕中心 · 1–5 机位 · C 回杆后 · 空格俯视 · 方向键调塞盘 · L 辅助线 · H 手中球 · M 切模式 · G 认输 · [ ] 音量 · V 静音 · Backspace 撤销 · R 重开 · 点画面锁定鼠标，<b>Esc</b> 解锁 · <a href="?test">?test</a></div>
+<div id="hint"><b>Tab</b> 选球 · <b>Q/E</b> 厚薄 · 左键后拉出杆 · 右键环绕 · 滚轮远近 · <b>L</b> 辅助线 · <b>M</b> 模式 · <a href="?test">?test</a> · <a id="helpbtn" href="#">? 全部按键</a></div>
 <div id="boot"><span>正在搭台</span><span class="err" id="boot-err"></span></div>
 <div id="score">
   <span class="mode" id="modelabel">练习</span>
   <span id="scorebody"></span>
 </div>
 <div id="magframe"><span>接触点 ×6</span></div>
+<div id="help">
+  <div class="panel">
+    <h2>按键与操作</h2>
+    <h3>瞄准</h3>
+    <dl>
+      <dt>鼠标</dt><dd>瞄准（<b>Shift</b> 慢十倍）。靠近目标球时自动变细</dd>
+      <dt>Tab / Shift+Tab</dt><dd>在合法目标球之间循环，瞄准线指向球心</dd>
+      <dt>Q / E</dt><dd>调厚薄：每次精确移动 2mm（左下角有读数）</dd>
+      <dt>A / D</dt><dd>转身 90°/s（Shift 细调）</dd>
+      <dt>方向键</dt><dd>调击球点（也可拖左下角的塞盘）</dd>
+    </dl>
+    <h3>出杆</h3>
+    <dl>
+      <dt>左键按住向下拖</dt><dd>后拉蓄力，松手出杆</dd>
+      <dt>右键 / Esc</dt><dd>蓄力中取消这一杆</dd>
+      <dt>Z / X</dt><dd>键盘力度 ±1%（Shift ±10%）</dd>
+      <dt>Enter</dt><dd>按预设力度出杆</dd>
+      <dt>⌘/Ctrl + 滚轮或上下滑</dt><dd>抬杆 0–60°</dd>
+    </dl>
+    <h3>镜头</h3>
+    <dl>
+      <dt>滚轮</dt><dd>远近</dd>
+      <dt>Alt + 滚轮</dt><dd>眼高 45–900mm（趴到与桌面齐平）</dd>
+      <dt>右键拖拽</dt><dd>环绕（绕母球；一开枪自动回杆后）</dd>
+      <dt>F</dt><dd>环绕中心：母球 ⇄ 台面</dd>
+      <dt>1 – 5</dt><dd>固定机位：杆后 / 俯视 / baulk 端 / 长边侧视 / 母球特写</dd>
+      <dt>C / 空格</dt><dd>回杆后 / 全台俯视</dd>
+      <dt>点画面</dt><dd>锁定鼠标（Esc 解锁）</dd>
+    </dl>
+    <h3>辅助与模式</h3>
+    <dl>
+      <dt>L</dt><dd>辅助线：无 → 出球线 → +幽灵球 → +接触点放大镜 → +走位预览</dd>
+      <dt>O</dt><dd>袋口宽容度：真实 / 标准 / 休闲</dd>
+      <dt>H</dt><dd>手中球（在 D 区重新摆母球）</dd>
+      <dt>M</dt><dd>练习 ⇄ 热座对局</dd>
+      <dt>G</dt><dd>认输（热座）</dd>
+      <dt>K / N</dt><dd>练习：保留台面 / 换球型</dd>
+      <dt>P</dt><dd>慢镜回放最近一杆</dd>
+      <dt>V / [ ]</dt><dd>静音 / 音量</dd>
+      <dt>Backspace / R</dt><dd>撤销（仅练习）/ 重开一局</dd>
+    </dl>
+    <p class="close">按 Esc 或点任意处关闭</p>
+  </div>
+</div>
 <div id="notice"></div>
 <div id="gauge">
   <div class="track"></div>
@@ -2204,9 +2266,10 @@ testCase('辅助线档位：无 → 出球线 → +幽灵球 → 无，且记住
   eq(toggleAidLine(), 1, '第一档是出球线');
   eq(toggleAidLine(), 2, '第二档加幽灵球');
   eq(toggleAidLine(), 3, '第三档加接触点放大镜');
-  eq(toggleAidLine(), 0, '第四下关掉');
+  eq(toggleAidLine(), 4, '第四档加走位预览');
+  eq(toggleAidLine(), 0, '第五下关掉');
   eq(aidLabel(), '关闭', '文案应跟着档位');
-  eq(AID_LEVELS, 4, '共四档');
+  eq(AID_LEVELS, 5, '共五档');
   aids.level = saved;
   store.set('aidLevel', saved);
 });
@@ -2610,6 +2673,67 @@ testCase('保留台面：失误后对象球留在原地，只有母球回到出�
     game.keepTable = savedKeep;
     DRILLS[0].apply();
     placeMeshes(scene3d.ballMeshes);
+  }
+});
+
+testCase('走位预览：用真实物理算出母球与目标球轨迹，防抖后重算', () => {
+  const saved = aids.level;
+  const cue = cueBall();
+  const t = tableBalls.find(b => b.id === 'red-0');
+  const keep = { x: t.x, z: t.z };
+
+  try {
+    for (const b of tableBalls) if (b.id !== 'cue' && b.id !== 'red-0') b.onTable = false;
+    t.x = cue.x + 800; t.z = cue.z;
+    aim.yaw = 0;
+    aim.targetId = null;
+    aim.powerPreset = 0.45;
+
+    aids.level = 3;
+    updatePreview(cue);
+    eq(preview.cueMesh.visible, false, '第 3 档不该出预览');
+
+    aids.level = 4;
+    preview.sig = '';                       // 强制当成“刚变过”
+    updatePreview(cue);
+    eq(preview.cueMesh.visible, false, '防抖期内不该立刻重算');
+    preview.lastChange = performance.now() - 1000;
+    updatePreview(cue);
+    eq(preview.cueMesh.visible, true, '防抖过后应画出母球轨迹');
+    eq(preview.objMesh.visible, true, '应画出目标球轨迹');
+    ok(preview.res && preview.res.firstContact === 'red-0', '预览用的是真实物理，第一接触应是那颗红球');
+
+    // 轨迹必须真的从母球出发、且终点等于物理算出的停点
+    const pts = trackPath(preview.res, 'cue');
+    ok(pts && pts.length >= 2, '母球轨迹至少两个点');
+    near(pts[0].x, cue.x, 1e-6, '轨迹应从母球当前位置出发');
+    const end = preview.res.finalPositions.cue;
+    ok(end, '母球应停在台上');
+    near(pts[pts.length - 1].x, end.x, 40, '轨迹终点应接近物理停点');
+
+    // 带子要有宽度（WebGL 的 Line 只有 1px）
+    const g = ribbonGeometry(pts, 2.2, 30);
+    ok(g && g.attributes.position.count >= 4, '带子几何应生成');
+    const pos = g.attributes.position.array;
+    const width = Math.hypot(pos[0] - pos[3], pos[2] - pos[5]) * 1000;
+    ok(width > 3 && width < 6, `带宽应约 4.4mm，实测 ${width.toFixed(2)}mm`);
+
+    // 没有任何目标球被碰到时不画目标球轨迹。
+    // 用最小力度朝 baulk 打：到不了库边，母球不会弹回来碰到红球
+    // （满力时它会吃库弹回并真的撞上红球 —— 那时画轨迹是对的）。
+    aim.yaw = Math.PI;
+    aim.powerPreset = PULL.minPower;
+    preview.sig = '';
+    updatePreview(cue);
+    preview.lastChange = performance.now() - 1000;
+    updatePreview(cue);
+    eq(preview.res.firstContact, null, '最小力度朝 baulk 打不应碰到任何球');
+    eq(preview.objMesh.visible, false, '没碰到球就不该画目标球轨迹');
+  } finally {
+    aids.level = saved;
+    t.x = keep.x; t.z = keep.z;
+    for (const b of tableBalls) b.onTable = true;
+    hidePreview();
   }
 });
 
@@ -3615,6 +3739,172 @@ function renderMagnifier(renderer) {
   renderer.setViewport(0, 0, window.innerWidth, window.innerHeight);
 }
 
+/* ── 走位预览（可玩性优化第四批，辅助线第 4 档）──
+   斯诺克一半是走位。这里不近似，直接用真实物理把当前这一杆算一遍，
+   把母球与第一颗目标球的实际轨迹画成两条带子。
+   一次 simulateShot 约 6.6ms，所以做 180ms 防抖：瞄准变化停住才重算。 */
+
+const preview = {
+  res: null, sig: '', lastChange: 0, dirty: false, delayMs: 180,
+  cueMesh: null, objMesh: null, endRing: null, potMark: null,
+};
+
+function previewSignature(cueBall) {
+  const pw = charge.active ? aim.power : aim.powerPreset;
+  return [
+    aim.yaw.toFixed(4), aim.spin.x.toFixed(3), aim.spin.y.toFixed(3),
+    Math.round(aim.elevation), pw.toFixed(3),
+    Math.round(cueBall.x), Math.round(cueBall.z),
+    tableBalls.filter(b => b.onTable !== false).length,
+  ].join('|');
+}
+
+/** 从轨迹里取出某颗球的路径点（落袋就截断） */
+function trackPath(res, id) {
+  const n = res.track.ids.length;
+  const i = res.track.ids.indexOf(id);
+  if (i < 0) return null;
+  const frames = res.track.data.length / (n * 2);
+  const stopAt = res.pottedAt[id] != null
+    ? Math.min(frames, Math.ceil(res.pottedAt[id] / res.track.frameMs))
+    : frames;
+  const pts = [];
+  for (let f = 0; f < stopAt; f += 2) {
+    const o = (f * n + i) * 2;
+    pts.push({ x: res.track.data[o], z: res.track.data[o + 1] });
+  }
+  return pts.length >= 2 ? pts : null;
+}
+
+/** 沿路径铺一条有宽度的带子（WebGL 的 Line 只有 1px，在暗台呢上看不清） */
+function ribbonGeometry(pts, halfW, y) {
+  if (!pts || pts.length < 2) return null;
+  const n = pts.length;
+  const pos = new Float32Array(n * 6);
+  for (let i = 0; i < n; i++) {
+    const a = pts[Math.max(0, i - 1)], b = pts[Math.min(n - 1, i + 1)];
+    let dx = b.x - a.x, dz = b.z - a.z;
+    const len = Math.hypot(dx, dz) || 1;
+    dx /= len; dz /= len;
+    const nx = -dz * halfW, nz = dx * halfW;
+    pos[i * 6] = m(pts[i].x + nx); pos[i * 6 + 1] = m(y); pos[i * 6 + 2] = m(pts[i].z + nz);
+    pos[i * 6 + 3] = m(pts[i].x - nx); pos[i * 6 + 4] = m(y); pos[i * 6 + 5] = m(pts[i].z - nz);
+  }
+  const idx = [];
+  for (let i = 0; i < n - 1; i++) {
+    const a = i * 2, b = i * 2 + 1, c = (i + 1) * 2, d = (i + 1) * 2 + 1;
+    idx.push(a, b, c, b, d, c);
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  g.setIndex(idx);
+  return g;
+}
+
+/** 惰性创建：?test 页面不跑 boot()，但用例要能验预览 */
+function ensurePreviewMeshes() {
+  if (preview.cueMesh) return;
+  const mk = color => {
+    const mesh = new THREE.Mesh(
+      new THREE.BufferGeometry(),
+      new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.5, side: THREE.DoubleSide, depthWrite: false }),
+    );
+    mesh.visible = false;
+    mesh.frustumCulled = false;
+    return mesh;
+  };
+  preview.cueMesh = mk(0x7fd4ff);
+  preview.objMesh = mk(0xffd166);
+
+  preview.endRing = new THREE.Mesh(
+    new THREE.TorusGeometry(m(BALL_R), m(1.6), 6, 36),
+    new THREE.MeshBasicMaterial({ color: 0x7fd4ff, transparent: true, opacity: 0.9 }),
+  );
+  preview.endRing.rotation.x = -Math.PI / 2;
+  preview.endRing.visible = false;
+  preview.endRing.frustumCulled = false;
+
+  preview.potMark = new THREE.Mesh(
+    new THREE.TorusGeometry(m(BALL_R), m(1.6), 6, 36),
+    new THREE.MeshBasicMaterial({ color: 0x6bff9a, transparent: true, opacity: 0.95 }),
+  );
+  preview.potMark.rotation.x = -Math.PI / 2;
+  preview.potMark.visible = false;
+  preview.potMark.frustumCulled = false;
+
+  if (scene3d.scene) {
+    scene3d.scene.add(preview.cueMesh, preview.objMesh, preview.endRing, preview.potMark);
+  }
+}
+
+function initPreview() {
+  ensurePreviewMeshes();
+}
+
+function hidePreview() {
+  for (const k of ['cueMesh', 'objMesh', 'endRing', 'potMark']) {
+    if (preview[k]) preview[k].visible = false;
+  }
+}
+
+function updatePreview(cueBall) {
+  ensurePreviewMeshes();
+  const on = aids.level >= 4 && !play.active && !!cueBall && cueBall.onTable !== false;
+  if (!on) { hidePreview(); preview.sig = ''; return; }
+
+  const sig = previewSignature(cueBall);
+  const now = performance.now();
+  if (sig !== preview.sig) {
+    preview.sig = sig;
+    preview.lastChange = now;
+    preview.dirty = true;
+  }
+  if (!preview.dirty || now - preview.lastChange < preview.delayMs) return;
+  preview.dirty = false;
+
+  const pw = charge.active ? aim.power : aim.powerPreset;
+  if (pw < PULL.minPower) { hidePreview(); return; }
+
+  let res;
+  try {
+    res = simulateShot(tableBalls, shotFromAim(pw));
+  } catch { hidePreview(); return; }
+  preview.res = res;
+
+  const y = BALL_R + 1.4;
+  const cuePts = trackPath(res, 'cue');
+  const objPts = res.firstContact ? trackPath(res, res.firstContact) : null;
+
+  const apply = (mesh, pts) => {
+    if (!mesh) return;
+    const g = ribbonGeometry(pts, 2.2, y);
+    if (!g) { mesh.visible = false; return; }
+    mesh.geometry.dispose();
+    mesh.geometry = g;
+    mesh.visible = true;
+  };
+  apply(preview.cueMesh, cuePts);
+  apply(preview.objMesh, objPts);
+
+  // 母球最终停在哪
+  const cueEnd = res.finalPositions.cue;
+  if (preview.endRing) {
+    preview.endRing.visible = !!cueEnd;
+    if (cueEnd) preview.endRing.position.set(m(cueEnd.x), m(1.6), m(cueEnd.z));
+  }
+
+  // 目标球是否进袋
+  const potted = res.firstContact && res.potted.includes(res.firstContact);
+  if (preview.potMark) {
+    preview.potMark.visible = !!potted;
+    if (potted) {
+      const o = res.finalPositions[res.firstContact];
+      const ball = tableBalls.find(b => b.id === res.firstContact);
+      preview.potMark.position.set(m(ball ? ball.x : 0), m(1.8), m(ball ? ball.z : 0));
+    }
+  }
+}
+
 /** 每帧刷新球杆：出杆中、俯视模式、或母球不在了就隐藏 */
 function updateCue(cueGroup, cueBall) {
   if (!cueGroup) return;
@@ -3645,7 +3935,7 @@ const store = {
   },
 };
 
-const aids = { level: store.get('aidLevel', 1) };   // 0 无 / 1 出球线 / 2 +幽灵球 / 3 +接触点放大镜
+const aids = { level: store.get('aidLevel', 1) };   // 0 无 / 1 出球线 / 2 +幽灵球 / 3 +放大镜 / 4 +走位预览
 
 /* ── 袋口宽容度三档（票 10）
    只影响两件事：袋口有效开口（mouthBonus，mm）与库边弹性。
@@ -3792,14 +4082,16 @@ function updateAimLines(aimLines, cueBall, balls) {
 
 /** 辅助线档位循环（`L`）：无 → 出球线 → +幽灵球 → +接触点放大镜 → 无
     默认停在「出球线」，与 M2 关口时定的基调一致；放大镜要按到第 3 档才出现。 */
-const AID_LEVELS = 4;
+const AID_LEVELS = 5;
 function toggleAidLine() {
   aids.level = (aids.level + 1) % AID_LEVELS;
   store.set('aidLevel', aids.level);
   return aids.level;
 }
 
-const aidLabel = () => ['关闭', '出球线', '出球线 + 幽灵球', '出球线 + 幽灵球 + 接触点放大镜'][aids.level] || '关闭';
+const aidLabel = () => [
+  '关闭', '出球线', '出球线 + 幽灵球', '出球线 + 幽灵球 + 接触点放大镜', '以上全部 + 走位预览',
+][aids.level] || '关闭';
 
 /** 底部一闪而过的提示（切机位、开关辅助线时给个回馈） */
 let toastTimer = 0;
@@ -4574,6 +4866,27 @@ function askChoice(title, sub, aText, bText, onA, onB) {
   a.onclick = () => { el.classList.remove('show'); if (onA) onA(); };
   b.onclick = () => { el.classList.remove('show'); if (onB) onB(); };
   el.classList.add('show');
+}
+
+const helpShown = () => {
+  const el = document.getElementById('help');
+  return !!el && el.classList.contains('show');
+};
+
+function hideHelp() {
+  const el = document.getElementById('help');
+  if (el) el.classList.remove('show');
+}
+
+function toggleHelp() {
+  const el = document.getElementById('help');
+  if (!el) return false;
+  const on = el.classList.toggle('show');
+  if (on) {
+    // 开着的时候不要让记分卡/弹层的按键逻辑抢走 Esc
+    document.getElementById('help').focus();
+  }
+  return on;
 }
 
 const promptShown = () => {
@@ -5385,6 +5698,7 @@ function boot() {
   scene3d.ballMeshes = ballMeshes;
   scene3d.scene = scene;
   initMagnifier();
+  initPreview();
   scene3d.cueGroup = cueGroup;
   scene3d.aimLines = aimLines;
   refreshScore();
@@ -5441,6 +5755,7 @@ function boot() {
       return;
     }
     if (promptShown()) return;                     // 弹层等鼠标点
+    if (helpShown() && e.key !== 'Escape') return; // 帮助开着时不响应其它键；Esc 要能关掉它
     if (e.key === ' ' || e.code === 'Space') {
       e.preventDefault();                  // 空格默认会滚页面
       if (!play.active) toggleView(camera, cueBallOf);
@@ -5487,15 +5802,28 @@ function boot() {
       return;
     }
     if (e.key === 'Escape') {
+      if (helpShown()) { hideHelp(); return; }
       if (charge.active || charge.pull > 0) { cancelCharge('已取消这一杆'); return; }
       if (placingCue) { cancelPlaceCueBall(); return; }
+    }
+    if (e.key === '?' || e.key === '/') {
+      e.preventDefault();
+      toggleHelp();
+      return;
     }
     // Tab / Shift+Tab：在合法目标球之间循环，瞄准线直接指向球心
     if (e.key === 'Tab') {
       e.preventDefault();                       // 不然焦点会跳到别的控件
       const t = selectNextTarget(e.shiftKey ? -1 : 1);
-      if (t) toast(`目标：${labelOf(t.id)}`);
-      else toast('这一杆没有可打的目标球');
+      if (t) {
+        const list = legalTargets();
+        const cue = cueBall();
+        const idx = list.findIndex(b => b.id === t.id) + 1;
+        const dist = cue ? Math.hypot(t.x - cue.x, t.z - cue.z) : 0;
+        toast(`目标 ${idx}/${list.length}：${labelOf(t.id)} · ${Math.round(dist)}mm`);
+      } else {
+        toast('这一杆没有可打的目标球');
+      }
       return;
     }
     // Z / X：键盘力度预设 ±1%（Shift ±10%）；Enter 按预设出杆
@@ -5572,6 +5900,11 @@ function boot() {
 
   // 点记分卡也关掉
   document.getElementById('scorecard').addEventListener('pointerdown', hideScorecard);
+  document.getElementById('help').addEventListener('pointerdown', hideHelp);
+  const helpBtn = document.getElementById('helpbtn');
+  if (helpBtn) {
+    helpBtn.addEventListener('click', e => { e.preventDefault(); toggleHelp(); });
+  }
 
   window.addEventListener('resize', () => {
     camera.aspect = window.innerWidth / window.innerHeight;
@@ -5596,6 +5929,7 @@ function boot() {
     updateTargetRings(targetRings, ringLegalMat, ringSelMat);
     refreshAimReadout();
     updateMagnifier(cueBallOf());
+    updatePreview(cueBallOf());
     refreshNotice();
     renderer.render(scene, camera);
     renderMagnifier(renderer);
@@ -5629,6 +5963,8 @@ function boot() {
     thicknessLabel, nudgeThickness, aimRate, cancelCharge, cueBall, targetRings, refreshAimReadout,
     mag, initMagnifier, updateMagnifier, renderMagnifier, nudgePowerPreset, AID_LEVELS,
     DRILLS, nextDrill, toggleKeepTable, restoreCueAfterMiss, hideAllReds, placeBall,
+    preview, initPreview, updatePreview, trackPath, ribbonGeometry, previewSignature, hidePreview,
+    toggleHelp, hideHelp, helpShown,
     orbit, PRESETS, applyPreset, detachToOrbit, retargetOrbit, toggleOrbitFocus, returnToFollow,
     CUE, PULL, AIM, powerFromPull, applyAimDelta, charge, held, poseCue, shotFromAim,
     spinFromDisc, tipOffsetMm, clampSpin, squirtAngle, shotDirection, aimLines, refreshHud, bindSpinPad, paintSpinPad,
