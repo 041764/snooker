@@ -205,9 +205,11 @@
     <div>抬杆 <b id="elevreadout">0°</b></div>
     <div>击球点 <b id="spinreadout">中杆</b></div>
     <div>眼高 <b id="heightreadout">230mm</b></div>
+    <div>目标 <b id="targetreadout">未选</b></div>
+    <div>厚薄 <b id="thickreadout">—</b></div>
   </div>
 </div>
-<div id="hint">鼠标瞄准（Shift 细调） · 左键后拉蓄力，松手出杆 · ⌘/Ctrl+滚轮或上下滑 抬杆 · Alt+滚轮 眼高 · 滚轮 距离 · 右键拖拽环绕 · F 换环绕中心 · 1–5 机位 · C 回杆后 · 空格俯视 · 方向键调塞盘 · L 辅助线 · H 手中球 · M 切模式 · G 认输 · [ ] 音量 · V 静音 · Backspace 撤销 · R 重开 · 点画面锁定鼠标，<b>Esc</b> 解锁 · <a href="?test">?test</a></div>
+<div id="hint"><b>Tab 选目标球 · Q/E 调厚薄 · 右键取消蓄力</b> · 鼠标瞄准（Shift 细调） · 左键后拉蓄力，松手出杆 · ⌘/Ctrl+滚轮或上下滑 抬杆 · Alt+滚轮 眼高 · 滚轮 距离 · 右键拖拽环绕 · F 换环绕中心 · 1–5 机位 · C 回杆后 · 空格俯视 · 方向键调塞盘 · L 辅助线 · H 手中球 · M 切模式 · G 认输 · [ ] 音量 · V 静音 · Backspace 撤销 · R 重开 · 点画面锁定鼠标，<b>Esc</b> 解锁 · <a href="?test">?test</a></div>
 <div id="boot"><span>正在搭台</span><span class="err" id="boot-err"></span></div>
 <div id="score">
   <span class="mode" id="modelabel">练习</span>
@@ -2318,6 +2320,144 @@ testCase('球被击飞出台：彩球摆回、红球计数减、不再无限送�
   eq(blocked.frame.freeBall, true, '真的被完全遮挡仍应判自由球');
 });
 
+/* ── 可玩性优化第一批：目标球选择 / 厚薄 / 自适应灵敏度 / 取消蓄力 ── */
+
+testCase('Tab 选目标球：循环顺序稳定、Shift+Tab 回退、失效后自动清空', () => {
+  const list = legalTargets();
+  ok(list.length > 0, '开局应该有合法目标球（15 颗红球）');
+  eq(list.length, 15, '红球阶段合法球就是 15 颗红球');
+
+  // 顺序按相对母球的角度排，Tab 走一圈回到原点
+  const first = selectNextTarget(1);
+  ok(first, '第一次 Tab 应该选中一颗球');
+  const seen = [first.id];
+  for (let i = 1; i < list.length; i++) seen.push(selectNextTarget(1).id);
+  eq(new Set(seen).size, list.length, 'Tab 一圈应该不重复地走完所有合法球');
+  eq(selectNextTarget(1).id, first.id, '走完一圈应该回到第一颗');
+  eq(selectNextTarget(-1).id, seen[seen.length - 1], 'Shift+Tab 应该退回到上一颗');
+
+  // 选中之后瞄准线指向球心
+  const t = selectedTarget();
+  const cue = cueBall();
+  near(aim.yaw, Math.atan2(t.z - cue.z, t.x - cue.x), 1e-12, '选中后瞄准线应指向球心');
+
+  // 目标球失效（不再合法）后自动清空
+  const keep = t.onTable;
+  t.onTable = false;
+  eq(selectedTarget(), null, '目标球离台后应自动失效');
+  t.onTable = keep;
+});
+
+testCase('Q / E 调厚薄：每按一次接触点移动 2mm，与距离无关', () => {
+  const cue = cueBall();
+  const saved = tableBalls.map(b => ({ id: b.id, x: b.x, z: b.z }));
+  try {
+    // 三颗红球（红球阶段才合法）摆在距离差 10 倍的位置
+    const spots = [['red-0', 300], ['red-1', 2000], ['red-2', 3300]];
+    for (const [id, x] of spots) {
+      const t = tableBalls.find(b => b.id === id);
+      t.x = cue.x + x;
+      t.z = cue.z;
+    }
+
+    const rows = [];
+    for (const [id] of spots) {
+      const t = tableBalls.find(b => b.id === id);
+      aim.targetId = id;
+      aim.yaw = Math.atan2(t.z - cue.z, t.x - cue.x);
+      const d = Math.hypot(t.x - cue.x, t.z - cue.z);
+      const o0 = contactOffsetMm();
+      nudgeThickness(1);
+      const o1 = contactOffsetMm();
+      nudgeThickness(-1);
+      nudgeThickness(-1);
+      const o2 = contactOffsetMm();
+      rows.push({ id, d });
+      near(o0, 0, 1e-9, `${id} 指向球心时偏移应为 0`);
+      near(o1 - o0, AIM.thicknessStepMm, 1e-6, `${id} 一次应移动 ${AIM.thicknessStepMm}mm`);
+      near(o0 - o2, AIM.thicknessStepMm, 1e-6, `${id} 反向两次应回到对称位置`);
+    }
+    ok(rows[2].d > rows[0].d * 5, '三个目标球的距离应相差 5 倍以上');
+
+    // 不合法的球不能被选中（红球阶段的彩球）
+    aim.targetId = 'black';
+    eq(selectedTarget(), null, '不合法的球不该成为目标');
+    eq(nudgeThickness(1), null, '没有合法目标时 Q/E 应该拒绝');
+  } finally {
+    for (const b of tableBalls) {
+      const o = saved.find(x => x.id === b.id);
+      b.x = o.x; b.z = o.z;
+    }
+  }
+
+  near(thicknessLabel(0), '满球', 1e-12, '偏移 0 应叫满球');
+  ok(['厚', '半颗', '薄', '擦边'].includes(thicknessLabel(30)), '偏移 30mm 应有对应档位文案');
+});
+
+testCase('自适应灵敏度：选中目标球时该球处恒定 1.2mm/px，无目标球时退回粗调', () => {
+  const cue = cueBall();
+  const saved = tableBalls.map(b => ({ id: b.id, x: b.x, z: b.z, onTable: b.onTable }));
+  try {
+    // 远近两颗合法红球
+    const far = tableBalls.find(b => b.id === 'red-2');
+    far.x = cue.x + 3300; far.z = cue.z;
+    const nearBall = tableBalls.find(b => b.id === 'red-0');
+    nearBall.x = cue.x + 300; nearBall.z = cue.z;
+
+    aim.targetId = 'red-2';
+    aim.yaw = Math.atan2(far.z - cue.z, far.x - cue.x);
+    const dFar = Math.hypot(far.x - cue.x, far.z - cue.z);
+    const rFar = aimRate();
+    near(dFar * rFar, AIM.refMm, 1e-6, '选中远球时该球处应是 refMm/px');
+
+    aim.targetId = 'red-0';
+    aim.yaw = Math.atan2(nearBall.z - cue.z, nearBall.x - cue.x);
+    const dNear = Math.hypot(nearBall.x - cue.x, nearBall.z - cue.z);
+    const rNear = aimRate();
+    near(dNear * rNear, AIM.refMm, 1e-6, '选中近球时也应是 refMm/px');
+    ok(rNear > rFar * 5, `近球的角速度应远大于远球（${rNear} vs ${rFar}）`);
+
+    // 过渡必须平滑：瞄准线从球上移开，速率单调变粗，相邻不跳变
+    aim.targetId = null;
+    aim.yaw = 0;
+    let prev = aimRate();
+    let maxRatio = 1;
+    for (const perp of [10, 40, 60, 80, 110, 150, 200, 260, 400]) {
+      aim.yaw = Math.asin(Math.min(0.99, perp / dFar));
+      const r = aimRate();
+      ok(r >= prev - 1e-12, `偏移 ${perp}mm 时速率不该变细`);
+      maxRatio = Math.max(maxRatio, r / prev);
+      prev = r;
+    }
+    ok(maxRatio < 1.6, `过渡时相邻速率变化 ${maxRatio.toFixed(2)} 倍，太跳`);
+
+    // 完全没有合法球在前方 → 粗调，且满屏必须还能扫过 180°
+    for (const b of tableBalls) if (b.id !== 'cue') b.onTable = false;
+    aim.yaw = Math.PI;
+    near(aimRate(), AIM.radPerPx, 1e-12, '没有目标球时应退回粗调');
+    ok(1280 * aimRate() >= Math.PI, '满屏必须还能扫过 180°，否则瞄不到身后');
+  } finally {
+    for (const b of tableBalls) {
+      const o = saved.find(x => x.id === b.id);
+      b.x = o.x; b.z = o.z; b.onTable = o.onTable;
+    }
+  }
+});
+
+testCase('取消蓄力：右键 / Esc 之后状态必须完全归零（修卡死）', () => {
+  charge.active = true;
+  charge.pull = 120;
+  aim.power = 0.44;
+
+  eq(cancelCharge(), true, '正在蓄力时取消应返回 true');
+  eq(charge.active, false, 'charge.active 必须归零');
+  eq(charge.pull, 0, 'charge.pull 必须归零');
+  eq(aim.power, 0, 'aim.power 必须归零');
+
+  eq(cancelCharge(), false, '没在蓄力时取消应返回 false');
+  eq(cancelCharge(), false, '重复取消不应再报 true');
+});
+
 /* ── 物理内核：只断言行为，不断言摩擦系数的具体数值 ── */
 
 /** 用简写摆位造一张测试台 */
@@ -2908,6 +3048,21 @@ function buildScene(renderer) {
   const aimLines = buildAimLines();
   scene.add(aimLines.axis, aimLines.shot, aimLines.ghost, aimLines.depart);
 
+  /* ── 目标球高亮环：合法球描一圈细环，Tab 选中的那圈更亮 ── */
+  const ringGeo = new THREE.TorusGeometry(m(BALL_R + 7), m(1.1), 6, 40);
+  const ringLegalMat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.32 });
+  const ringSelMat = new THREE.MeshBasicMaterial({ color: 0xffd166, transparent: true, opacity: 0.95 });
+  const targetRings = new Map();
+  for (const b of LAYOUT) {
+    const ring = new THREE.Mesh(ringGeo, ringLegalMat);
+    ring.rotation.x = -Math.PI / 2;
+    ring.position.set(m(b.x), m(1.2), m(b.z));
+    ring.visible = false;
+    ring.frustumCulled = false;
+    scene.add(ring);
+    targetRings.set(b.id, ring);
+  }
+
   /* ── 灯光 ── */
   scene.add(new THREE.HemisphereLight(0x223547, 0x05080a, 0.16));
 
@@ -2939,7 +3094,7 @@ function buildScene(renderer) {
   envTex.dispose();
   pmrem.dispose();
 
-  return { scene, ballMeshes, cueGroup, aimLines };
+  return { scene, ballMeshes, cueGroup, aimLines, targetRings, ringLegalMat, ringSelMat };
 }
 
 /* ════════════════ 07 · 瞄准状态与相机 ════════════════
@@ -2966,6 +3121,7 @@ const CAM = Object.freeze({
 /** 出杆参数。T2 接鼠标瞄准与后拉蓄力，T3 接抬杆与塞盘。 */
 const aim = {
   yaw: 0,                 // 瞄准方向（弧度，0 = +x，朝黑球端）
+  targetId: null,         // Tab 选中的目标球（null = 未选）
   elevation: 0,           // 抬杆角（度）
   spin: { x: 0, y: 0 },   // 击球点偏移（-1..1）
   power: 0,               // 当前后拉力度（0..1）
@@ -3092,14 +3248,27 @@ function powerFromPull(mm) {
 
 /* ── 瞄准灵敏度 ── */
 const AIM = Object.freeze({
-  radPerPx: 0.0026,               // ≈0.149°/px；0.0012 时转 90° 要抹 1300px，手腕不够用
+  radPerPx: 0.0026,               // 粗调：≈0.149°/px。0.0012 时转 90° 要抹 1300px，手腕不够用
   fineScale: 0.1,                // Shift 慢十倍
-  keyRadPerSec: Math.PI / 2,     // A / D 粗调：90°/s
+  keyRadPerSec: Math.PI / 2,     // A / D 转身：90°/s（Shift 时 ×0.1）
+
+  // ── 距离自适应（可玩性优化第一批）──
+  // 原来固定 radPerPx：近处 1px = 0.78mm，3.4m 处 1px = 8.84mm，差 11 倍。
+  // 现在瞄准线附近有合法目标球时，按「目标球处 1px ≈ refMm」自适应。
+  refMm: 1.2,                    // 目标球处的线分辨率（mm/px）
+  rateMin: 0.0003,               // rad/px 下限（远台）
+  rateMax: 0.006,                // rad/px 上限（贴脸）
+  blendInner: 0.07,              // 距目标球 4° 以内：完全用自适应
+  blendOuter: 0.16,              // 9° 以外：完全用粗调（保证满屏还能扫 190°）
+
+  thicknessStepMm: 2,            // Q / E 每按一次，接触点沿目标球表面移动 2mm（与距离无关）
 });
 
-/** 鼠标水平位移 → 新 yaw。纯函数，Shift 时灵敏度降为 1/10。 */
-function applyAimDelta(yaw, dxPx, fine) {
-  return yaw + dxPx * AIM.radPerPx * (fine ? AIM.fineScale : 1);
+/** 鼠标水平位移 → 新 yaw。纯函数，Shift 时灵敏度降为 1/10。
+    rate 缺省用粗调；传进来就用距离自适应的值。 */
+function applyAimDelta(yaw, dxPx, fine, rate) {
+  const k = rate == null ? AIM.radPerPx : rate;
+  return yaw + dxPx * k * (fine ? AIM.fineScale : 1);
 }
 
 /** ⌘/Ctrl + 垂直滑动 → 新抬杆角（0–60°）。往上滑 = 抬高后把。纯函数。 */
@@ -3216,6 +3385,22 @@ function poseCue(group, cueBall, yaw, pullMm, elevationDeg, spin) {
     m(cueBall.z - d.z * back + s3.z * off.side + q3.z * off.vertical),
   );
   group.updateMatrix();
+}
+
+/** 目标球高亮：合法球描环，Tab 选中的更亮；非法球不描 */
+function updateTargetRings(targetRings, ringLegalMat, ringSelMat) {
+  if (!targetRings) return;
+  const legal = new Set(legalTargets().map(b => b.id));
+  const sel = selectedTarget();
+  for (const [id, ring] of targetRings) {
+    const ball = tableBalls.find(b => b.id === id);
+    const on = !!ball && ball.onTable !== false && legal.has(id);
+    ring.visible = on;
+    if (!on) continue;
+    ring.position.x = m(ball.x);
+    ring.position.z = m(ball.z);
+    ring.material = (sel && sel.id === id) ? ringSelMat : ringLegalMat;
+  }
 }
 
 /** 每帧刷新球杆：出杆中、俯视模式、或母球不在了就隐藏 */
@@ -3446,8 +3631,22 @@ function refreshHud() {
 
   const heightEl = document.getElementById('heightreadout');
   if (heightEl) heightEl.textContent = `${Math.round(view.height)}mm`;
+
   updateGauge();
   updatePowerBar();
+}
+
+/** 目标球与厚薄读数：每帧刷（鼠标一动就会变） */
+function refreshAimReadout() {
+  const tEl = document.getElementById('targetreadout');
+  const kEl = document.getElementById('thickreadout');
+  if (!tEl && !kEl) return;
+  const t = selectedTarget();
+  if (tEl) tEl.textContent = t ? labelOf(t.id) : '未选（Tab 选球）';
+  if (kEl) {
+    const off = contactOffsetMm();
+    kEl.textContent = off == null ? '—' : `${off >= 0 ? '+' : ''}${off.toFixed(1)}mm ${thicknessLabel(off)}`;
+  }
 
   const spinEl = document.getElementById('spinreadout');
   if (!spinEl) return;
@@ -3508,14 +3707,146 @@ function bindSpinPad() {
   paintSpinPad();
 }
 
-/** A / D 粗调转身；方向键调击球点（指针锁定时塞盘够不着，所以键盘必须有） */
+/* ── 可玩性优化第一批：目标球选择、厚薄微调、距离自适应灵敏度 ── */
+
+const cueBall = () => tableBalls.find(b => b.id === 'cue') || null;
+
+/** 当前所有合法目标球（按相对母球的角度排序，Tab 顺序才稳定） */
+function legalTargets() {
+  const cue = cueBall();
+  const list = tableBalls.filter(b => b.onTable !== false && isOn(game.frame, b.id));
+  if (!cue) return list;
+  return list.sort((a, b) => (
+    Math.atan2(a.z - cue.z, a.x - cue.x) - Math.atan2(b.z - cue.z, b.x - cue.x)
+  ));
+}
+
+/** Tab 选中的目标球；失效（被进袋 / 不再合法）时返回 null */
+function selectedTarget() {
+  const id = aim.targetId;
+  if (!id) return null;
+  const b = tableBalls.find(x => x.id === id);
+  if (!b || b.onTable === false || !isOn(game.frame, id)) return null;
+  return b;
+}
+
+/** Tab / Shift+Tab：在合法球之间循环，并把瞄准线指向球心 */
+function selectNextTarget(step) {
+  const cue = cueBall();
+  const list = legalTargets();
+  if (!cue || !list.length) return null;
+  const cur = list.findIndex(b => b.id === aim.targetId);
+  const next = cur < 0 ? 0 : (cur + step + list.length) % list.length;
+  const t = list[next];
+  aim.targetId = t.id;
+  aim.yaw = Math.atan2(t.z - cue.z, t.x - cue.x);
+  return t;
+}
+
+function clearTarget() {
+  aim.targetId = null;
+}
+
+/** 瞄准线相对选中目标球心的垂直偏移（带符号，mm）。
+    0 = 满球，±26.25 = 半颗，±52.5 = 擦边。纯几何，不碰物理。 */
+function contactOffsetMm() {
+  const cue = cueBall();
+  const t = selectedTarget();
+  if (!cue || !t) return null;
+  const dx = t.x - cue.x, dz = t.z - cue.z;
+  return dx * Math.sin(aim.yaw) - dz * Math.cos(aim.yaw);
+}
+
+function thicknessLabel(off) {
+  const a = Math.abs(off);
+  if (a < 3) return '满球';
+  if (a < 15) return '厚';
+  if (a < 30) return '半颗';
+  if (a < 45) return '薄';
+  return '擦边';
+}
+
+/** Q / E：让瞄准线相对目标球心的**垂直偏移**精确移动 step mm，与距离无关。
+    偏移与角度的关系是 offset = d·sin(yaw − φ)，所以按目标偏移反解角度：
+    yaw = φ + asin(offset / d)。直接给角度加 步长/d 会有 sin 的二阶误差
+    （实测 1.99998 而不是 2），反解就没有。 */
+function nudgeThickness(sign) {
+  const cue = cueBall();
+  const t = selectedTarget();
+  if (!cue || !t) return null;
+  const dx = t.x - cue.x, dz = t.z - cue.z;
+  const d = Math.hypot(dx, dz);
+  if (d < T.ballDiameter) return null;
+
+  const cur = contactOffsetMm();
+  if (cur == null) return null;
+  const want = cur + sign * AIM.thicknessStepMm;
+  const ratio = CLAMP(want / d, -0.999, 0.999);
+  aim.yaw = Math.atan2(dz, dx) + Math.asin(ratio);
+  return contactOffsetMm();
+}
+
+/** 当前瞄准灵敏度（rad/px）。
+    参考球 = Tab 选中的那颗 → 否则瞄准线上第一颗会碰到的球 → 否则离瞄准线最近的合法球。
+    有参考球就按「参考球处 1px ≈ refMm」自适应；完全找不到就退回粗调（满屏仍能扫 190°）。
+    过渡按**垂直距离**做：一个球径内完全自适应，四个球径外完全粗调 —— 不会在球的边缘突然跳速。
+
+    （第一版按“角度最近”选参考球，结果只要瞄准线靠近 z=0，
+      恰好压在那条线上的红球就会抢走参考位，近处的球反而拿不到自适应。） */
+function aimRate() {
+  const cue = cueBall();
+  if (!cue) return AIM.radPerPx;
+  const ux = Math.cos(aim.yaw), uz = Math.sin(aim.yaw);
+
+  let ref = selectedTarget();
+  if (!ref) {
+    const hit = firstHit(cue, { x: ux, z: uz }, tableBalls);
+    if (hit.ballId) ref = tableBalls.find(b => b.id === hit.ballId) || null;
+  }
+
+  let perp;
+  if (ref) {
+    perp = Math.abs((ref.x - cue.x) * uz - (ref.z - cue.z) * ux);
+  } else {
+    perp = Infinity;
+    for (const b of tableBalls) {
+      if (b.onTable === false || !isOn(game.frame, b.id)) continue;
+      const dx = b.x - cue.x, dz = b.z - cue.z;
+      if (dx * ux + dz * uz <= 0) continue;                 // 只看前方的球
+      const p = Math.abs(dx * uz - dz * ux);
+      if (p < perp) { perp = p; ref = b; }
+    }
+  }
+  if (!ref) return AIM.radPerPx;
+
+  const dist = Math.hypot(ref.x - cue.x, ref.z - cue.z);
+  if (dist < 1) return AIM.radPerPx;
+  const fine = CLAMP(AIM.refMm / dist, AIM.rateMin, AIM.rateMax);
+  const inner = T.ballDiameter, outer = T.ballDiameter * 4;
+  const t = CLAMP((outer - perp) / (outer - inner), 0, 1);
+  return AIM.radPerPx + (fine - AIM.radPerPx) * t;
+}
+
+/** 取消正在进行的蓄力（右键 / Esc / pointercancel）。只复位状态，不出杆。 */
+function cancelCharge(msg) {
+  const was = charge.active || charge.pull > 0;
+  charge.active = false;
+  charge.pull = 0;
+  aim.power = 0;
+  updatePowerBar();
+  if (was && msg) toast(msg);
+  return was;
+}
+
+/** A / D 转身（Shift 细调）；方向键调击球点（指针锁定时塞盘够不着，所以键盘必须有） */
 function updateAimKeys(dtSec) {
   if (play.active) return;
 
+  const fine = held.has('ShiftLeft') || held.has('ShiftRight');
   let turn = 0;
   if (held.has('KeyA')) turn -= 1;
   if (held.has('KeyD')) turn += 1;
-  if (turn !== 0) aim.yaw += turn * AIM.keyRadPerSec * dtSec;
+  if (turn !== 0) aim.yaw += turn * AIM.keyRadPerSec * dtSec * (fine ? AIM.fineScale : 1);
 
   const SPIN_RATE = 0.6;                  // 每秒 0.6（盘半径的倍数）
   let sx = 0, sy = 0;
@@ -3594,6 +3925,14 @@ function bindView(camera, cueBallOf) {
       placeCamera(camera, cueBallOf());
       toast('回到杆后');
     }
+    // 蓄力中途按右键 = 取消这一杆（原来会把 charge 状态卡住、杆一直举着）
+    if (e.button === 2 && (charge.active || charge.pull > 0)) {
+      cancelCharge('已取消这一杆');
+      drag.btn = -1;
+      canvas.style.cursor = 'default';
+      return;
+    }
+
     drag.btn = e.button;
     if (e.button === 0) {
       requestLock();
@@ -3621,7 +3960,7 @@ function bindView(camera, cueBallOf) {
 
     // 未按键：鼠标水平位移就是瞄准（SPEC：不需要按住键才能瞄准）
     if (drag.btn < 0) {
-      aim.yaw = applyAimDelta(aim.yaw, dx, e.shiftKey);
+      aim.yaw = applyAimDelta(aim.yaw, dx, e.shiftKey, aimRate());
       return;
     }
 
@@ -3669,7 +4008,12 @@ function bindView(camera, cueBallOf) {
     startShot(shotFromAim(powerFromPull(pull)));
   };
   canvas.addEventListener('pointerup', release);
-  canvas.addEventListener('pointercancel', release);
+  canvas.addEventListener('pointercancel', () => {
+    // 指针被系统抢走（切窗口等）时不能当成松手出杆
+    cancelCharge();
+    drag.btn = -1;
+    canvas.style.cursor = 'default';
+  });
   canvas.style.cursor = 'default';
 
   canvas.addEventListener('wheel', e => {
@@ -4063,6 +4407,7 @@ function onShotSettled(res) {
   game.shots++;
 
   game.placedInHand = false;                    // 这一杆的母球位置已经用掉了
+  clearTarget();                              // 选中的目标球随这一杆作废
 
   const foul = events.find(e => e.type === 'foul');
   if (foul) game.fouls.push({ by: foul.by, points: foul.points, reason: foul.reason });
@@ -4256,6 +4601,10 @@ function snapshotGlobals() {
     aidLevel: aids.level,
     placingCue,
     placedInHand: game.placedInHand,
+    aimYaw: aim.yaw,
+    aimTarget: aim.targetId,
+    chargeActive: charge.active,
+    chargePull: charge.pull,
     playLast: play.last,
     scorecard: scorecardShown(),
     prompt: promptShown(),
@@ -4281,6 +4630,10 @@ function restoreGlobals(s) {
   aids.level = s.aidLevel;
   placingCue = s.placingCue;
   game.placedInHand = s.placedInHand;
+  aim.yaw = s.aimYaw;
+  aim.targetId = s.aimTarget;
+  charge.active = s.chargeActive;
+  charge.pull = s.chargePull;
   play.last = s.playLast;
   if (!s.scorecard) hideScorecard();
   if (!s.prompt) hidePrompt();
@@ -4659,7 +5012,7 @@ function boot() {
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
   const camera = new THREE.PerspectiveCamera(CAM.fov, window.innerWidth / window.innerHeight, CAM.near, 60);
-  const { scene, ballMeshes, cueGroup, aimLines } = buildScene(renderer);
+  const { scene, ballMeshes, cueGroup, aimLines, targetRings, ringLegalMat, ringSelMat } = buildScene(renderer);
   scene3d.ballMeshes = ballMeshes;
   scene3d.cueGroup = cueGroup;
   scene3d.aimLines = aimLines;
@@ -4762,7 +5115,24 @@ function boot() {
       toast(onCue ? '环绕中心：母球' : '环绕中心：台面');
       return;
     }
-    if (e.key === 'Escape' && placingCue) { cancelPlaceCueBall(); return; }
+    if (e.key === 'Escape') {
+      if (charge.active || charge.pull > 0) { cancelCharge('已取消这一杆'); return; }
+      if (placingCue) { cancelPlaceCueBall(); return; }
+    }
+    // Tab / Shift+Tab：在合法目标球之间循环，瞄准线直接指向球心
+    if (e.key === 'Tab') {
+      e.preventDefault();                       // 不然焦点会跳到别的控件
+      const t = selectNextTarget(e.shiftKey ? -1 : 1);
+      if (t) toast(`目标：${labelOf(t.id)}`);
+      else toast('这一杆没有可打的目标球');
+      return;
+    }
+    // Q / E：厚薄微调，接触点每次移动固定 2mm
+    if (e.key === 'q' || e.key === 'Q' || e.key === 'e' || e.key === 'E') {
+      const off = nudgeThickness((e.key === 'e' || e.key === 'E') ? 1 : -1);
+      if (off == null) toast('先按 Tab 选一颗目标球');
+      return;
+    }
     // 音量： [ ] 减增 10%，V 静音
     if (e.key === '[' || e.key === ']') {
       const v = setVolume(audio.volume + (e.key === ']' ? 0.1 : -0.1));
@@ -4830,6 +5200,8 @@ function boot() {
     updateCue(cueGroup, cueBallOf());
     updateReplayCamera(camera, dtMs);
     updateAimLines(aimLines, cueBallOf(), tableBalls);
+    updateTargetRings(targetRings, ringLegalMat, ringSelMat);
+    refreshAimReadout();
     refreshNotice();
     renderer.render(scene, camera);
 
@@ -4858,6 +5230,8 @@ function boot() {
     scene, camera, orbit, renderer, ballMeshes, cueGroup,
     tableBalls, play, startShot, resetTable, updatePlayback, settleTable, placeMeshes,
     CAM, aim, view, aimPose, overheadPose, currentPose, toggleView,
+    legalTargets, selectedTarget, selectNextTarget, clearTarget, contactOffsetMm,
+    thicknessLabel, nudgeThickness, aimRate, cancelCharge, cueBall, targetRings, refreshAimReadout,
     orbit, PRESETS, applyPreset, detachToOrbit, retargetOrbit, toggleOrbitFocus, returnToFollow,
     CUE, PULL, AIM, powerFromPull, applyAimDelta, charge, held, poseCue, shotFromAim,
     spinFromDisc, tipOffsetMm, clampSpin, squirtAngle, shotDirection, aimLines, refreshHud, bindSpinPad, paintSpinPad,
