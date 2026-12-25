@@ -92,13 +92,13 @@
 > 纯迁移票（T1/T2）的 diff 会超过 150 行，因为要把已验证的 1000+ 行内核逐行移植并补测试；
 > 其余票目标 diff ≤150 行，超过就合并或再切。每票回执只报四项：改动文件、diff 摘要、测试一行、未验证项。
 
-- [ ] **T1 工程脚手架 + 台面/物理内核迁移** — 验收：`npm test -- tests/physics.test.ts tests/table.test.ts` 全绿；`npm run build` 成功
+- [x] **T1 工程脚手架 + 台面/物理内核迁移** — 验收：`npm test -- tests/physics.test.ts tests/table.test.ts` 全绿；`npm run build` 成功
       依赖：无
       触及：`package.json`、`vite.config.ts`、`tsconfig.json`、`src/core/table.ts`、`src/core/physics.ts`、`tests/table.test.ts`、`tests/physics.test.ts`、`legacy/snooker.html`
-- [ ] **T2 裁判内核迁移** — 验收：`npm test -- tests/rules.test.ts` 全绿（旧裁判用例 + 回点/清彩/自由球/贴球/Miss）
+- [x] **T2 裁判内核迁移** — 验收：`npm test -- tests/rules.test.ts` 全绿（旧裁判用例 + 回点/清彩/自由球/贴球/Miss）
       依赖：T1
       触及：`src/core/rules.ts`、`src/core/rules-geom.ts`、`tests/rules.test.ts`
-- [ ] **T3 最小可玩闭环 + 构建产出** — 验收：`npm test` 全绿；`npm run build` 同时产出站点与单文件 HTML；`npm run preview` 手动打一杆（瞄准→力度→出杆→结算→撤销/重开）
+- [x] **T3 最小可玩闭环 + 构建产出** — 验收：`npm test` 全绿；`npm run build` 同时产出站点与单文件 HTML；`npm run preview` 手动打一杆（瞄准→力度→出杆→结算→撤销/重开）
       依赖：T1、T2
       触及：`src/view/basic.ts`、`src/ui/input.ts`、`src/ui/hud.ts`、`src/main.ts`、`vite.config.ts`、`scripts/build-single.mjs`
 - [ ] **T4 视图重写：3D 球房、材质、灯光与镜头系统** — 验收：`npm run build && npm run preview` 手动检查杆后 / 全台俯视 / 绕台 / 预设机位；`npm test` 全绿；帧率基线记录
