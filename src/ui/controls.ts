@@ -211,12 +211,13 @@ export function bindControls(stage: Stage, hooks: ControlHooks = {}): { sync: ()
     else toast('保留台面只在练习模式里（按 M 切回练习）');
     paintMenu();
   });
-  tmMode?.addEventListener('click', () => { cycleMode(); refreshScore(); paintMenu(); });
-  tmAi?.addEventListener('click', () => {
+  tmMode?.addEventListener('click', e => { cycleMode(); refreshScore(); paintMenu(); (e.currentTarget as HTMLElement).blur(); });
+  tmAi?.addEventListener('click', e => {
     const id = cycleAiLevel();
     toast(`AI 档位：${aiLevelInfo(id).label}${STATE.game.mode === 'ai' ? '' : '（按 M 或点「模式」切到人机对战）'}`);
     refreshScore();
     paintMenu();
+    (e.currentTarget as HTMLElement).blur();
   });
   tmAim?.addEventListener('click', () => {
     touchState.feel = touchState.feel === 'soft' ? 'norm' : 'soft';
