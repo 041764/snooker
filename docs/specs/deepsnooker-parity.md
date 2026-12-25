@@ -107,7 +107,7 @@
 - [ ] **T5 触控与移动端 + UI 重排** — 验收：`npm test` 全绿；`npm run preview` 在 390×844 视口完成一次瞄准与出杆；桌面键鼠回归不破
       依赖：T4
       触及：`src/ui/input.ts`、`src/ui/hud.ts`、`src/styles/*`
-- [ ] **T6 辅助线、走位预览、2D 全台图与出杆评分** — 验收：`npm test -- tests/preview.test.ts tests/score.test.ts` 全绿；手动检查 2D/3D 切换、预览与评分面板
+- [x] **T6 辅助线、走位预览、2D 全台图与出杆评分** — 验收：`npm test -- tests/preview.test.ts tests/score.test.ts` 全绿；手动检查 2D/3D 切换、预览与评分面板
       依赖：T3
       触及：`src/core/preview.ts`、`src/core/score.ts`、`src/view/*`、`src/ui/*`、`tests/preview.test.ts`、`tests/score.test.ts`
 - [x] **T7 裁判补齐四类规则 + 手动 Miss** — 验收：`npm test -- tests/rules-ext.test.ts` 全绿（自由球申报、贴球、推杆/连击、清彩完整、手动 Miss 各 ≥3 条）
