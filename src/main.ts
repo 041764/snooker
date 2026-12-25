@@ -27,12 +27,14 @@ import { createMap2DHost, drawMapFrame, hideShotScore } from './ui/scorecard';
 import {
   state as STATE,
   attachStage,
+  aiLocked,
   cueBall,
   placeAll,
   play,
   refreshAimUI,
   refreshHud,
   refreshNotice,
+  tickAi,
   tickPlayback,
   tickReplayCamera,
 } from './ui/session';
@@ -48,6 +50,8 @@ import { createDrillPanel } from './ui/drills-panel';
 import { createEditor } from './ui/editor';
 import { createTutorial } from './ui/tutorial';
 import { initDuel } from './ui/duel';
+import { createFreeBallMenu } from './ui/freeball';
+import { createMissMenu } from './ui/miss-menu';
 import {
   applyCustomLayout,
   refreshScore,
@@ -318,6 +322,9 @@ function boot(): void {
     },
   });
   bindHudDismiss();
+  // T13：自由球申报菜单 / 手动 Miss 入口（每帧 sync，内部缓存）
+  const freeBallMenu = createFreeBallMenu();
+  const missMenu = createMissMenu();
 
   // 顶部「球型 / 摆球」按钮与弹层里的入口
   document.getElementById('drillbtn')?.addEventListener('click', e => { e.preventDefault(); openDrills(); });
@@ -350,6 +357,7 @@ function boot(): void {
     input.tick(dtMs / 1000);
     tickPlayback(dtMs);
     duel.tick();
+    tickAi(dtMs);
     const replaying = play.replay;
     tickReplayCamera(dtMs);
 
@@ -370,7 +378,7 @@ function boot(): void {
 
     const overlayUp = panel.visible || editor.visible || tut.active;
     document.body.classList.toggle('overlay-on', overlayUp);
-    const aiming = !play.active && !play.replay && !editor.visible && !panel.visible;
+    const aiming = !play.active && !play.replay && !editor.visible && !panel.visible && !aiLocked();
     const cue = cueBall();
     updateCue(
       stage, cue, aiming,
@@ -396,6 +404,8 @@ function boot(): void {
     updateTargetRings(stage, STATE.balls, legalIds, selId);
     refreshAimUI();
     refreshNotice();
+    freeBallMenu.sync();
+    missMenu.sync();
 
     renderStage(stage);
 

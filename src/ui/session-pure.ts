@@ -309,8 +309,8 @@ export function settleShot(
   }
 
   // 手动 Miss 入口（T13）：犯规、未先碰 ball on、且没有按机械规则判 Miss → 由对手/裁判决定是否判 Miss
-  plan.manualEligible = !missOut.miss && !frame.over && g.mode !== 'practice'
-    && !!foul && isManualMissEligible(frameBefore, res, layout);
+  plan.manualEligible = !missOut.miss && !frame.over && !!foul
+    && isManualMissEligible(frameBefore, res, layout);
 
   if (missOut.miss && g.mode !== 'practice') {
     const n = missOut.missCounts[offender];

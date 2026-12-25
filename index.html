@@ -35,7 +35,8 @@
       <div id="tablemenu" role="menu" aria-label="球桌设置">
         <button id="tm-diff" type="button" role="menuitem">袋口宽容度 <b>真实</b></button>
         <button id="tm-keep" type="button" role="menuitem">保留台面 <b>关</b></button>
-        <button id="tm-mode" type="button" role="menuitem">模式 <b>练习</b></button>
+        <button id="tm-mode" type="button" role="menuitem">模式 <b>练习</b>（练习→热座→人机）</button>
+        <button id="tm-ai" type="button" role="menuitem" title="人机对战对手强度：入门 / 业余 / 进阶 / 职业">AI 档位 <b>进阶</b></button>
         <button id="tm-aim" type="button" role="menuitem">触摸瞄准 <b>柔和</b></button>
       </div>
     </div>
@@ -44,6 +45,9 @@
     <!-- ═══ T11：好友房浮层（家屏 / 大厅 / 记分卡 / Miss 选择 / 顶部状态条） ═══ -->
     <div id="duel"></div>
     <div id="notice"></div>
+    <!-- ═══ T13：自由球申报菜单（frame.freeBall 时出现）+ 手动 Miss 入口（上一杆犯规未先碰 ball on 时出现） ═══ -->
+    <div id="freeball" role="group" aria-label="自由球申报"></div>
+    <div id="missmenu"></div>
 
     <!-- ═══ T5：左下 —— 母球打点盘（杆法标签）+ 仰角按钮与读数 ═══ -->
     <div id="hud">
@@ -138,7 +142,7 @@
           <dt>底部微调条</dt><dd>按住 ◀ / ▶ 连续细调瞄准；「选球」= Tab</dd>
           <dt>顶栏 全台 / 绕台 / 杆后</dt><dd>三个视角按钮：全台俯视 / 绕台环绕 / 杆后跟随</dd>
           <dt>左下打点盘</dt><dd>拖动设击球点，旁边是杆法标签；「仰角」按钮点按循环抬杆档位</dd>
-          <dt>顶栏 ? / ⚙ / ⛶</dt><dd>操作说明 / 球桌设置（袋口、保留台面、模式、触摸灵敏度）/ 全屏（<b>U</b> 键）</dd>
+          <dt>顶栏 ? / ⚙ / ⛶</dt><dd>操作说明 / 球桌设置（袋口、保留台面、模式、AI 档位、触摸灵敏度）/ 全屏（<b>U</b> 键）</dd>
         </dl>
         <h3>鼠标与键盘 · 瞄准</h3>
         <dl>
@@ -173,8 +177,13 @@
           <dt>出杆评分</dt><dd>每杆结算后显示评分与指标（瞄准误差 / 力度误差 / 落点偏差 / 进袋）；练习模式累计均分与最高分</dd>
           <dt>O</dt><dd>袋口宽容度：真实 / 标准 / 休闲（⚙ 球桌设置里也可点）</dd>
           <dt>H</dt><dd>手中球（在 D 区重新摆母球）</dd>
-          <dt>M</dt><dd>练习 ⇄ 热座对局</dd>
-          <dt>G</dt><dd>认输（热座）</dd>
+          <dt>M</dt><dd>切模式：练习 → 热座对局 → 人机对战 → 练习（也可在 ⚙ 球桌设置里点「模式」）</dd>
+          <dt>人机对战</dt><dd>⚙ 球桌设置 → 模式切到「人机」；点「AI 档位」循环 入门 / 业余 / 进阶 / 职业（默认进阶）。玩家先开球，AI 回合会显示「AI（档位）思考中…」并自动出杆，期间输入锁定；AI 的犯规 / 自由球 / 手中球由 AI 自己处理</dd>
+          <dt>自由球申报</dt><dd>犯规后判自由球时，屏幕上方出现申报条：点一颗彩球指定它当这一杆的目标球（清彩阶段不能指定当前目标球本身）；点「不指定」则先碰到哪颗算哪颗</dd>
+          <dt>贴球提示</dt><dd>开杆前提示条会写「母球贴 红球（目标球）」或「贴 粉球（非目标球，须先碰目标球）」——贴目标球时把母球打走即算碰到；贴非目标球时必须另碰目标球，推动它算推杆犯规</dd>
+          <dt>J · 手动判 Miss</dt><dd>上一杆犯规且没先碰到目标球时，提示条下方出现「判 Miss」按钮（或按 <b>J</b>）：判对手 Foul and a Miss（连 Miss 计数 +1，三次判负），再选「就在这儿打」或「让他重打」。人机对战由 AI 自动决定；练习模式不启用</dd>
+          <dt>推杆 / 连击</dt><dd>大力高杆近距触球（连击）或满力抬杆推着母球走（推杆）会被判犯规，结算提示条会写明原因</dd>
+          <dt>G</dt><dd>认输（热座 / 人机）</dd>
           <dt>K / N</dt><dd>练习：保留台面 / 下一个球型</dd>
           <dt>B / I</dt><dd>练习：打开训练球形面板（含新手教程）/ 手动摆球编辑器</dd>
           <dt>P</dt><dd>慢镜回放最近一杆</dd>

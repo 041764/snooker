@@ -745,3 +745,38 @@ body::after {
   #shotscore { right: calc(22px + var(--safe-r)); top: calc(72px + var(--safe-t)); }
   #gauge { right: calc(68px + var(--safe-r)); }
 }
+
+/* ═══ T13：自由球申报菜单 + 手动 Miss 入口 ═══ */
+#freeball {
+  position: fixed; left: 50%; top: calc(96px + var(--safe-t)); transform: translateX(-50%); z-index: 4;
+  display: none; align-items: center; gap: 6px; flex-wrap: wrap; justify-content: center;
+  max-width: 92vw; padding: 6px 10px; border-radius: 8px;
+  background: rgba(14,20,28,.92); border: 1px solid #2b3a48; box-shadow: 0 10px 26px rgba(0,0,0,.45);
+  font-size: 12px;
+}
+#freeball.show { display: flex; }
+#freeball .fb-label { color: #ffd98a; letter-spacing: .05em; margin-right: 2px; }
+#freeball button {
+  padding: 5px 10px; border-radius: 6px; cursor: pointer; font-size: 12px;
+  color: #cfd9e2; background: #18212a; border: 1px solid #2b3743;
+}
+#freeball button:hover { background: #202b36; color: #eaf2f9; }
+#freeball button.on { background: #1d3346; border-color: #3f75a0; color: #bfe4ff; box-shadow: 0 0 0 1px #3f75a0 inset; }
+#missmenu {
+  position: fixed; left: 50%; top: calc(132px + var(--safe-t)); transform: translateX(-50%); z-index: 4;
+  display: none; max-width: 92vw;
+}
+#missmenu.show { display: block; }
+#missmenu button {
+  display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; border-radius: 7px; cursor: pointer;
+  font-size: 12.5px; letter-spacing: .03em; color: #ffe2a8; background: rgba(46,36,14,.94); border: 1px solid #6a5620;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 92vw;
+}
+#missmenu button:hover { background: #3a2e14; color: #fff1cf; }
+#missmenu .mm-who { color: #c9b27a; font-size: 11.5px; }
+#missmenu kbd { color: #ffd98a; border-color: #6a5620; }
+@media (max-width: 640px) {
+  #freeball { top: calc(120px + var(--safe-t)); gap: 4px; padding: 5px 7px; }
+  #freeball button { padding: 5px 8px; font-size: 11.5px; }
+  #missmenu { top: calc(156px + var(--safe-t)); }
+}

@@ -630,7 +630,7 @@ function onShotSettled(res: ShotResult): void {
 
   // 手动 Miss 候选（T13）：在给玩家 / AI 决定之前先算出来
   const canManual = plan.manualEligible && !!before && !plan.prompt;
-  manualOffer = canManual
+  manualOffer = canManual && !isPractice(state.game)
     ? {
       offender,
       chooser: state.game.frame.turn,
@@ -676,7 +676,7 @@ function onShotSettled(res: ShotResult): void {
   }
 
   if (plan.restart) {
-    if (plan.toast) toast(plan.toast);
+    if (plan.toast) toast(canManual ? `${plan.toast} · 练习模式不判 Miss` : plan.toast);
     restartGame();
     return;
   }
