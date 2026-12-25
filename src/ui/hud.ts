@@ -49,10 +49,19 @@ export function updatePowerBar(active: boolean, power: number, powerPreset: numb
   const fill = byId('powerfill');
   const pct = byId('powerpct');
   const tick = byId('powertick');
-  if (tick) tick.style.bottom = `${Math.min(1, Math.max(0, powerPreset)) * 100}%`;
+  const bar = byId('powerbar');
+  const t = Math.min(1, Math.max(0, powerPreset)) * 100;
+  if (tick) {
+    // 桌面竖尺用 bottom；手机横条用 left（CSS 里各取其一）
+    tick.style.bottom = `${t}%`;
+    tick.style.left = `${t}%`;
+  }
+  if (bar) bar.setAttribute('aria-valuenow', String(Math.round(t)));
   if (!fill) return;
   const p = active ? Math.min(1, Math.max(0, power)) : 0;
+  // 竖尺用 height、手机横条用 width（另一个在 CSS 里被覆盖为 auto）
   fill.style.height = `${p * 100}%`;
+  fill.style.width = `${p * 100}%`;
   if (pct) pct.textContent = active ? `${Math.round(p * 100)}%` : `预设 ${Math.round(powerPreset * 100)}%`;
 }
 
@@ -252,4 +261,5 @@ export function bindHudDismiss(): void {
   if (helpBtn) {
     helpBtn.addEventListener('click', e => { e.preventDefault(); toggleHelp(); });
   }
+  byId('helpclose')?.addEventListener('click', e => { e.preventDefault(); hideHelp(); });
 }

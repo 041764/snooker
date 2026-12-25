@@ -2,38 +2,105 @@
 <html lang="zh-CN">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+    <meta name="theme-color" content="#04060a" />
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 32 32%27%3E%3Ccircle cx=%2716%27 cy=%2716%27 r=%2714%27 fill=%27%230a5a3d%27/%3E%3Ccircle cx=%2716%27 cy=%2716%27 r=%278%27 fill=%27%23f6f3e8%27/%3E%3C/svg%3E" />
     <title>斯诺克 · Snooker</title>
   </head>
   <body>
     <canvas id="scene"></canvas>
-    <div id="hud">
-      <div id="spinpad" title="拖动设置击球点 · 双击归零"><i id="spindot"></i></div>
-      <div id="powerbar" title="力量"><i id="powerfill"></i><i id="powertick"></i><span id="powerpct">0%</span></div>
-      <div id="hudtext">
-        <div>抬杆 <b id="elevreadout">0°</b></div>
-        <div>击球点 <b id="spinreadout">中杆</b></div>
-        <div>眼高 <b id="heightreadout">230mm</b></div>
-        <div>目标 <b id="targetreadout">未选</b></div>
-        <div>厚薄 <b id="thickreadout">—</b></div>
+
+    <!-- ═══ T5：顶栏 —— 左 视角切换 / 中 球型标题 + 杆数与比分 / 右 图标按钮 ═══ -->
+    <div id="topbar">
+      <div id="viewbtns" role="group" aria-label="视角切换">
+        <button id="v-overview" type="button" data-view="overview" title="全台俯视（空格）" aria-pressed="false">全台</button>
+        <button id="v-orbit" type="button" data-view="orbit" title="绕台：右键拖动画面环绕（1–5 预设机位）" aria-pressed="false">绕台</button>
+        <button id="v-follow" type="button" data-view="follow" title="杆后视角（C）" aria-pressed="false">杆后</button>
+      </div>
+      <div id="topcenter">
+        <div id="topbtns">
+          <button id="drillbtn" type="button" title="训练球形面板（B）">球型 · 自由练习 <kbd>B</kbd></button>
+          <button id="duelbtn" type="button" title="好友房：创建/加入房间或观战">好友房</button>
+        </div>
+        <div id="score">
+          <span class="mode" id="modelabel">练习</span>
+          <span id="scorebody"></span>
+        </div>
+      </div>
+      <div id="topright">
+        <button id="helpbtn" type="button" class="iconbtn" title="操作说明（?）" aria-label="操作说明">?</button>
+        <button id="tablebtn" type="button" class="iconbtn" title="球桌设置" aria-label="球桌设置">⚙</button>
+        <button id="fullbtn" type="button" class="iconbtn" title="全屏（U）" aria-label="全屏">⛶</button>
+      </div>
+      <div id="tablemenu" role="menu" aria-label="球桌设置">
+        <button id="tm-diff" type="button" role="menuitem">袋口宽容度 <b>真实</b></button>
+        <button id="tm-keep" type="button" role="menuitem">保留台面 <b>关</b></button>
+        <button id="tm-mode" type="button" role="menuitem">模式 <b>练习</b></button>
+        <button id="tm-aim" type="button" role="menuitem">触摸瞄准 <b>柔和</b></button>
       </div>
     </div>
-    <div id="hint">
-      <b>Tab</b> 选球 · <b>Q/E</b> 厚薄 · 左键后拉出杆 · 右键环绕 · 滚轮远近 · <b>L</b> 辅助线 · <b>T</b> 2D 俯视 · <b>M</b> 模式 ·
-      <a id="helpbtn" href="#">? 全部按键</a>
+
+    <!-- 状态提示：手中球 / 自由球 / 贴球 -->
+    <!-- ═══ T11：好友房浮层（家屏 / 大厅 / 记分卡 / Miss 选择 / 顶部状态条） ═══ -->
+    <div id="duel"></div>
+    <div id="notice"></div>
+
+    <!-- ═══ T5：左下 —— 母球打点盘（杆法标签）+ 仰角按钮与读数 ═══ -->
+    <div id="hud">
+      <div id="spinbox">
+        <div id="spinpad" title="拖动设置击球点 · 双击归零"><i id="spindot"></i></div>
+        <div id="spintag">杆法 <b id="spinreadout">中杆</b></div>
+      </div>
+      <div id="hudright">
+        <button id="elevbtn" type="button" title="点按循环抬杆档位（⌘/Ctrl + 滚轮连续调节）">仰角 <b id="elevreadout">0°</b></button>
+        <div id="hudtext">
+          <div>眼高 <b id="heightreadout">230mm</b></div>
+          <div>目标 <b id="targetreadout">未选</b></div>
+          <div>厚薄 <b id="thickreadout">—</b></div>
+        </div>
+      </div>
     </div>
-    <div id="boot"><span>正在搭台</span><span class="err" id="boot-err"></span></div>
-    <div id="score">
-      <span class="mode" id="modelabel">练习</span>
-      <span id="scorebody"></span>
+
+    <!-- 左下：手动摆球入口 -->
+    <div id="bottomleft">
+      <button id="editbtn" type="button" title="手动摆球编辑器（I）">手动摆球 <kbd>I</kbd></button>
     </div>
-    <div id="topbtns">
-      <button id="drillbtn" type="button" title="训练球形面板（B）">球型 · 自由练习 <kbd>B</kbd></button>
-      <button id="editbtn" type="button" title="手动摆球（I）">摆球 <kbd>I</kbd></button>
-      <button id="duelbtn" type="button" title="好友房：创建/加入房间或观战">好友房</button>
+
+    <!-- 底部中央：微调条（按住连续微调）+ 触屏选球按钮 -->
+    <div id="finebar" role="group" aria-label="瞄准微调">
+      <button id="targetbtn" type="button" title="选下一颗合法目标球（Tab）">选球 <kbd>Tab</kbd></button>
+      <button id="fine-left" type="button" title="按住连续向左微调瞄准" aria-label="向左微调">◀</button>
+      <span class="finelabel">按住微调</span>
+      <button id="fine-right" type="button" title="按住连续向右微调瞄准" aria-label="向右微调">▶</button>
     </div>
+
+    <!-- 右侧：竖直力度刻度尺（手机改为底部横条）+ 手感曲线 -->
+    <div id="powerwrap">
+      <div id="powerbar" title="力度：点击 / 拖动设力度；滚轮 ±1%（Shift ±5%）；Z/X 键" role="slider" aria-label="力度预设" aria-valuemin="2" aria-valuemax="100" aria-valuenow="35">
+        <i id="powerfill"></i>
+        <i id="powertick"></i>
+        <span id="powerpct">预设 35%</span>
+      </div>
+      <button id="powercurve" type="button" title="力度手感曲线：线性 / 柔和（低段更细腻）">线性</button>
+    </div>
+
+    <!-- 击球按钮：按当前力度预设出杆（等同 Enter） -->
+    <button id="shootbtn" type="button" title="按当前力度预设出杆（Enter）">击球 <kbd>Enter</kbd></button>
+
+    <!-- 右下：瞄准辅助下拉 + 2D 俯视 -->
+    <div id="aidbox">
+      <label for="aidselect" class="aidlabel">瞄准辅助</label>
+      <select id="aidselect" title="瞄准辅助档位（L 键循环）">
+        <option value="0">零辅助</option>
+        <option value="1">出球线</option>
+        <option value="2">出球线 + 幽灵球</option>
+        <option value="3">+ 接触点放大镜</option>
+        <option value="4">走位预览（完整模拟）</option>
+      </select>
+      <button id="mapbtn" type="button" title="2D 全台俯视图（T）" aria-pressed="false">2D 俯视 <kbd>T</kbd></button>
+    </div>
+
     <div id="magframe"><span>接触点 ×6</span></div>
-    <button id="mapbtn" type="button" title="2D 全台俯视图（T）" aria-pressed="false">2D 俯视 <kbd>T</kbd></button>
     <div id="map2d" aria-hidden="true">
       <div class="mapcard">
         <div class="maphead"><span class="mtitle">2D 全台俯视图</span><span class="msub" id="mapsub">WPBSA 12ft · 3569 × 1778 mm</span><button id="mapclose" type="button">回 3D <kbd>T</kbd></button></div>
@@ -60,21 +127,34 @@
     <div id="help">
       <div class="panel">
         <h2>按键与操作</h2>
-        <h3>瞄准</h3>
+        <h3>触屏与按钮（手机 / 平板）</h3>
+        <dl>
+          <dt>单指短横拖</dt><dd>细调瞄准（比鼠标慢，可在 ⚙ 球桌设置里切「标准」）</dd>
+          <dt>单指纵向长拖</dt><dd>调相机眼高：上拖抬高、下拖趴低（按久一点再纵拖也行）</dd>
+          <dt>双指捏合 / 张开</dt><dd>改杆后镜头距离（张开拉近）</dd>
+          <dt>双指上下滑</dt><dd>调力度预设（上滑加重）</dd>
+          <dt>右侧力度尺</dt><dd>点 / 拖动刻度直接设力度；「线性 / 柔和」切手感曲线</dd>
+          <dt>「击球」按钮</dt><dd>按当前力度预设出杆（等同 Enter）</dd>
+          <dt>底部微调条</dt><dd>按住 ◀ / ▶ 连续细调瞄准；「选球」= Tab</dd>
+          <dt>顶栏 全台 / 绕台 / 杆后</dt><dd>三个视角按钮：全台俯视 / 绕台环绕 / 杆后跟随</dd>
+          <dt>左下打点盘</dt><dd>拖动设击球点，旁边是杆法标签；「仰角」按钮点按循环抬杆档位</dd>
+          <dt>顶栏 ? / ⚙ / ⛶</dt><dd>操作说明 / 球桌设置（袋口、保留台面、模式、触摸灵敏度）/ 全屏（<b>U</b> 键）</dd>
+        </dl>
+        <h3>鼠标与键盘 · 瞄准</h3>
         <dl>
           <dt>鼠标</dt><dd>瞄准（<b>Shift</b> 慢十倍）。靠近目标球时自动变细</dd>
-          <dt>Tab / Shift+Tab</dt><dd>在合法目标球之间循环，瞄准线指向球心</dd>
+          <dt>Tab / Shift+Tab</dt><dd>在合法目标球之间循环，瞄准线指向球心（或点底部「选球」）</dd>
           <dt>Q / E</dt><dd>调厚薄：每次精确移动 2mm（左下角有读数）</dd>
           <dt>A / D</dt><dd>转身 90°/s（Shift 细调）</dd>
           <dt>方向键</dt><dd>调击球点（也可拖左下角的塞盘）</dd>
         </dl>
-        <h3>出杆</h3>
+        <h3>出杆与力度</h3>
         <dl>
-          <dt>左键按住向下拖</dt><dd>后拉蓄力，松手出杆</dd>
+          <dt>左键按住向下拖</dt><dd>后拉蓄力，松手出杆（桌面鼠标手感）</dd>
           <dt>右键 / Esc</dt><dd>蓄力中取消这一杆</dd>
-          <dt>Z / X</dt><dd>键盘力度 ±1%（Shift ±10%）</dd>
-          <dt>Enter</dt><dd>按预设力度出杆</dd>
-          <dt>⌘/Ctrl + 滚轮或上下滑</dt><dd>抬杆 0–60°</dd>
+          <dt>Z / X</dt><dd>键盘力度 ±1%（Shift ±10%）；也可点 / 拖右侧力度尺，或滚轮 ±1%（Shift ±5%）</dd>
+          <dt>Enter / 「击球」</dt><dd>按预设力度出杆</dd>
+          <dt>⌘/Ctrl + 滚轮或上下滑</dt><dd>抬杆 0–60°（或点左下「仰角」按钮循环档位）</dd>
         </dl>
         <h3>镜头</h3>
         <dl>
@@ -83,15 +163,15 @@
           <dt>右键拖拽</dt><dd>环绕（绕母球；一开枪自动回杆后）</dd>
           <dt>F</dt><dd>环绕中心：母球 ⇄ 台面</dd>
           <dt>1 – 5</dt><dd>固定机位：杆后 / 俯视 / baulk 端 / 长边侧视 / 母球特写</dd>
-          <dt>C / 空格</dt><dd>回杆后 / 全台俯视</dd>
-          <dt>点画面</dt><dd>锁定鼠标（Esc 解锁）</dd>
+          <dt>C / 空格</dt><dd>回杆后 / 全台俯视（顶栏「全台 / 绕台 / 杆后」同效）</dd>
+          <dt>双击画面</dt><dd>锁定鼠标做无限瞄准（Esc 解锁；单击不锁定，方便随时点按钮）</dd>
         </dl>
         <h3>辅助与模式</h3>
         <dl>
-          <dt>L</dt><dd>辅助线：无 → 出球线 → +幽灵球 → +接触点放大镜 → +走位预览</dd>
+          <dt>L</dt><dd>辅助线档位循环：无 → 出球线 → +幽灵球 → +接触点放大镜 → +走位预览（也可用右下「瞄准辅助」下拉）</dd>
           <dt>T</dt><dd>2D 全台俯视图（覆盖式卡片，看清摆位 / 瞄准方向 / 走位预览；再按回 3D，状态不丢）</dd>
           <dt>出杆评分</dt><dd>每杆结算后显示评分与指标（瞄准误差 / 力度误差 / 落点偏差 / 进袋）；练习模式累计均分与最高分</dd>
-          <dt>O</dt><dd>袋口宽容度：真实 / 标准 / 休闲</dd>
+          <dt>O</dt><dd>袋口宽容度：真实 / 标准 / 休闲（⚙ 球桌设置里也可点）</dd>
           <dt>H</dt><dd>手中球（在 D 区重新摆母球）</dd>
           <dt>M</dt><dd>练习 ⇄ 热座对局</dd>
           <dt>G</dt><dd>认输（热座）</dd>
@@ -99,9 +179,10 @@
           <dt>B / I</dt><dd>练习：打开训练球形面板（含新手教程）/ 手动摆球编辑器</dd>
           <dt>P</dt><dd>慢镜回放最近一杆</dd>
           <dt>V / [ ]</dt><dd>静音 / 音量</dd>
+          <dt>U</dt><dd>全屏 ⇄ 退出全屏（F 仍是环绕中心切换）</dd>
           <dt>Backspace / R</dt><dd>撤销（仅练习）/ 重开一局</dd>
         </dl>
-        <p class="close">按 Esc 或点任意处关闭</p>
+        <button id="helpclose" type="button">关闭</button>
       </div>
     </div>
     <!-- ═══ T8：训练球形面板（B / 点顶部「球型」按钮） ═══ -->
@@ -121,7 +202,7 @@
       </div>
     </div>
 
-    <!-- ═══ T8：手动摆球编辑器（E / 球形面板里的入口） ═══ -->
+    <!-- ═══ T8：手动摆球编辑器（I / 球形面板里的入口） ═══ -->
     <div id="editor" role="dialog" aria-label="手动摆球">
       <div class="panel">
         <div class="edhead">
@@ -143,7 +224,7 @@
       </div>
     </div>
 
-    <!-- ═══ T8：新手教程引导卡（左半边出杆，右半边看步骤） ═══ -->
+    <!-- ═══ T8：新手教程引导卡 ═══ -->
     <div id="tutorial" aria-live="polite">
       <div class="panel">
         <div class="tuhead"><span class="tutitle">新手教程</span><span class="tustep" id="tu-step">1/8</span><span class="tudots" id="tu-dots"></span></div>
@@ -158,9 +239,6 @@
       </div>
     </div>
 
-    <!-- ═══ T11：好友房浮层（家屏 / 大厅 / 记分卡 / Miss 选择 / 顶部状态条） ═══ -->
-    <div id="duel"></div>
-    <div id="notice"></div>
     <div id="gauge">
       <div class="track"></div>
       <div class="fill"></div>
@@ -188,6 +266,7 @@
         <p class="hint">按任意键或点击继续</p>
       </div>
     </div>
+    <div id="boot"><span>正在搭台</span><span class="err" id="boot-err"></span></div>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>
