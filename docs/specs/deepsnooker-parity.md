@@ -119,7 +119,7 @@
 - [x] **T9 AI 四档** — 验收：`npm test -- tests/ai.test.ts` 全绿；职业档 10 局中位数 ≥ 50（在 `npm run bench:ai` 输出中）
       依赖：T7
       触及：`src/core/ai.ts`、`scripts/bench-ai.ts`、`tests/ai.test.ts`
-- [ ] **T10 房间状态归约与同步协议** — 验收：`npm test -- tests/room.test.ts` 全绿（开局、出杆同步、罚分、重连、观战只读、断线恢复）
+- [x] **T10 房间状态归约与同步协议** — 验收：`npm test -- tests/room.test.ts` 全绿（开局、出杆同步、罚分、重连、观战只读、断线恢复）
       依赖：T7、T9
       触及：`src/core/room.ts`、`src/core/protocol.ts`、`tests/room.test.ts`
 - [ ] **T11 Node 好友房 + 观战服务 + 客户端接入** — 验收：`npm test` 全绿；`npm run server` 后两个浏览器在同一房间打完一局并同步比分/球位；观战链接只读可看
