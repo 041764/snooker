@@ -8,8 +8,25 @@ import { simulateShot } from '../core/physics';
 import type { Shot, ShotResult } from '../core/physics';
 import { scoreShot, summarizeScores } from '../core/score';
 import type { ShotScore } from '../core/score';
-import { isOn, labelOf, newFrame, onLabel, touchingBallOn } from '../core/rules';
+import {
+  applyManualMiss,
+  isOn,
+  labelOf,
+  newFrame,
+  onLabel,
+  respotPendingColours,
+} from '../core/rules';
 import type { Frame, PlayerIndex } from '../core/rules';
+import { AI_LEVELS, aiLevelInfo } from '../core/ai';
+import type { AiLevel } from '../core/ai';
+import { AI_SEAT, PLAYER_SEAT, aiFoulDecision, aiPlanFromState, aiShotFromPlan, freeSpotInD } from '../core/ai-match';
+import {
+  applyFreeBallNomination,
+  currentFreeBallNominee,
+  freeBallCandidates,
+} from '../core/nomination';
+import type { FreeBallCandidate } from '../core/nomination';
+import { aiTurnNow, noticeText, seatNames, withSeatNames } from './notice-pure';
 import { aim, CAM, charge, view } from '../view/rig';
 import { advanceReplayCamera, placeReplayCamera, replayCam, updatePlayback } from '../view/basic';
 import type { Stage } from '../view/basic';
@@ -34,8 +51,12 @@ import {
 import { hideShotScore, shotScoreShown, showShotScore } from './scorecard';
 import {
   askChoice,
+  helpShown,
+  hidePrompt,
   hideScorecard,
+  promptShown,
   renderScore,
+  scorecardShown,
   setNotice,
   showScorecard,
   toast,
@@ -56,12 +77,37 @@ import {
   snapshotOf,
   undoPracticePure,
 } from './session-pure';
+import { nextMode } from './session-pure';
 import type { Mode, SettlePlan } from './session-pure';
+
+/* ── T13：AI 档位持久化 + 人机运行时 ── */
+function savedAiLevel(): AiLevel {
+  const v = store.get<string>('aiLevel', 'advanced');
+  return AI_LEVELS.some(l => l.id === v) ? (v as AiLevel) : 'advanced';
+}
+export const AI_THINK_MS = 450;                // AI 思考延迟（毫秒）：由主循环 tickAi 计时
+const aiRuntime = { thinking: false, acc: 0 };
+
+/** 手动 Miss 入口（T13）：对局中上一杆犯规且未先碰 ball on、尚未按机械规则判 Miss 时挂起。
+    玩家按 J / 点按钮 → callManualMiss() 走 applyManualMiss，再给出「自己接手 / 让他重打」。 */
+interface ManualMissOffer {
+  offender: PlayerIndex;
+  chooser: PlayerIndex;
+  frameBefore: Frame;
+  layout: BallLayout[];
+  res: ShotResult;
+  missCounts: [number, number];
+  reason: string | null;
+  points: number;
+}
+let manualOffer: ManualMissOffer | null = null;
+/** 出杆前连续 Miss 计数（手动判 Miss 沿用 updateMissCounts(..., manual) 的计数基准） */
+let pendingMissCounts: [number, number] = [0, 0];
 
 /* ── 活状态 ── */
 export const state = {
   balls: initialLayout() as BallLayout[],
-  game: newGameState({ best: Number(store.get<number>('bestBreak', 0)) || 0 }),
+  game: newGameState({ best: Number(store.get<number>('bestBreak', 0)) || 0, aiLevel: savedAiLevel() }),
   placingCue: false,
   stats: { shots: 0, pottingShots: 0, shotTimes: [] as number[], readyAt: 0 },
   /** 练习模式本次会话的评分历史（最近 SCORE_HISTORY_MAX 杆） */
@@ -241,19 +287,32 @@ export function shotFromAim(power: number): Shot {
   };
 }
 
-export function startShot(shot: Shot): ShotResult | null {
+export interface ShotOptions {
+  /** 这一杆来自 AI 回合（跳过「轮到玩家 / 手动 Miss 待决」的输入拦截） */
+  byAi?: boolean;
+}
+
+export function startShot(shot: Shot, opts: ShotOptions = {}): ShotResult | null {
   if (play.active) return null;
   if (duelHooks.beforeShot && duelHooks.beforeShot(shot)) return null;   // T11：好友房交给服务端
+  if (aiTurnNow(state.game.mode, state.game.frame, AI_SEAT) && !opts.byAi) {
+    toast('轮到 AI 出杆，请稍候');
+    return null;
+  }
   if (state.game.frame.over) {
     toast('本局已结束，按 R 重开一局');
     return null;
   }
-  if (needsCuePlacement(state.game, state.balls)) {
+  if (!opts.byAi && needsCuePlacement(state.game, state.balls)) {
     beginPlaceCueBall();
     toast('先点 D 区放下母球');
     return null;
   }
+  // 玩家在自己的回合直接出杆 = 不判 Miss、自己接手上一杆的犯规
+  manualOffer = null;
+  if (opts.byAi) { aiRuntime.thinking = false; aiRuntime.acc = 0; }
   snapshotPractice();
+  pendingMissCounts = [state.game.missCount[0] || 0, state.game.missCount[1] || 0];
   aim.power = Math.min(1, Math.max(0, shot.power || 0));
   // 出杆前摆位与 frame 给评分用（format: 纯快照，防止后续结算改到引用）
   pendingScore = {
@@ -362,13 +421,20 @@ export function restartGame(): void {
   state.game.missCount = [0, 0];
   state.game.placedInHand = false;
   state.placingCue = false;
+  manualOffer = null;
+  aiRuntime.thinking = false;
+  aiRuntime.acc = 0;
+  // T13：AI 模式给两个座位起名（你 / AI（档位））；其余模式保持 frame 自带的 甲 / 乙
+  if (state.game.mode === 'ai') {
+    state.game.frame = withSeatNames(state.game.frame, seatNames('ai', aiLevelInfo(state.game.aiLevel).label));
+  }
   placeAll();
   refreshScore();
   refreshNotice();
   markReady();
 }
 
-/** 切换模式（练习 ⇄ 热座），会重开一局 */
+/** 切换模式（练习 → 热座 → 人机），会重开一局 */
 export function setMode(mode: Mode): Mode {
   state.game.mode = mode;
   state.game.drill = 0;
@@ -378,16 +444,53 @@ export function setMode(mode: Mode): Mode {
   state.game.fouls = [];
   state.scores = [];
   lastScore.current = null;
+  manualOffer = null;
+  aiRuntime.thinking = false;
+  aiRuntime.acc = 0;
   hideScorecard();
+  hidePrompt();
   restartGame();
-  toast(mode === 'match' ? '热座对局：两人轮流' : '练习模式：追自己的单杆');
+  toast(mode === 'ai'
+    ? `人机对战：你是玩家先开球，对手 AI（${aiLevelInfo(state.game.aiLevel).label}）`
+    : mode === 'match' ? '热座对局：两人轮流' : '练习模式：追自己的单杆');
   return mode;
+}
+
+/** M 键 / 球桌设置菜单：练习 → 热座 → 人机 → 练习 */
+export function cycleMode(): Mode {
+  return setMode(nextMode(state.game.mode));
+}
+
+/** 设置 AI 档位（人机模式下立即生效；已开局时同步座位名） */
+export function setAiLevel(level: AiLevel): AiLevel {
+  const id = aiLevelInfo(level).id;
+  state.game.aiLevel = id;
+  store.set('aiLevel', id);
+  if (state.game.mode === 'ai' && !state.game.frame.over) {
+    state.game.frame = withSeatNames(state.game.frame, seatNames('ai', aiLevelInfo(id).label));
+  }
+  refreshScore();
+  refreshNotice();
+  return id;
+}
+
+/** 循环 AI 档位：入门 → 业余 → 进阶 → 职业 → 入门 */
+export function cycleAiLevel(): AiLevel {
+  const i = AI_LEVELS.findIndex(l => l.id === state.game.aiLevel);
+  const next = AI_LEVELS[(i + 1 + AI_LEVELS.length) % AI_LEVELS.length].id;
+  return setAiLevel(next);
 }
 
 /** 认输：当前球员认输，对手赢下本局 */
 export function concede(): Frame | null {
-  const next = concededState(state.game);
+  // T13：人机对战只能由玩家认输（AI 回合时把出杆方先切回玩家座位，再判负）
+  const g = state.game.mode === 'ai' && state.game.frame.turn === AI_SEAT
+    ? { ...state.game, frame: { ...state.game.frame, turn: PLAYER_SEAT } }
+    : state.game;
+  const next = concededState(g);
   if (!next) return null;
+  manualOffer = null;
+  aiRuntime.thinking = false; aiRuntime.acc = 0;
   state.game.frame = next.frame;
   showScorecard(next.frame, `${next.frame.players[next.frame.turn].name} 认输`, state.game.fouls);
   refreshScore();
@@ -495,6 +598,9 @@ function evaluateShot(res: ShotResult): ShotScore | null {
 /** 回放结束后的结算：接上裁判，按模式分流。 */
 function onShotSettled(res: ShotResult): void {
   if (!res) return;
+  const before = snapshotPracticeFrame();          // 出杆前 frame（快照在 startShot 时存好）
+  const offender = state.game.frame.turn;
+  const countsBefore: [number, number] = [pendingMissCounts[0], pendingMissCounts[1]];
   const score = evaluateShot(res);
   const plan: SettlePlan = settleShot(state.game, state.balls, res);
 
@@ -522,14 +628,40 @@ function onShotSettled(res: ShotResult): void {
   if (plan.bestChanged) store.set('bestBreak', state.game.best);
   placeAll();
 
+  // 手动 Miss 候选（T13）：在给玩家 / AI 决定之前先算出来
+  const canManual = plan.manualEligible && !!before && !plan.prompt;
+  manualOffer = canManual
+    ? {
+      offender,
+      chooser: state.game.frame.turn,
+      frameBefore: before!,
+      layout: plan.balls.map(b => ({ ...b })),
+      res,
+      missCounts: countsBefore,
+      reason: plan.foul ? plan.foul.reason : null,
+      points: plan.foul ? plan.foul.points : 0,
+    }
+    : null;
+
   if (plan.scorecard) {
+    aiRuntime.thinking = false;
     showScorecard(state.game.frame, plan.scorecard.sub, state.game.fouls);
     refreshScore();
+    refreshNotice();
+    return;
+  }
+
+  // 人机对战：轮到 AI 时由 AI 自己决定 Miss 询问 / 手动 Miss（不弹窗）
+  if (aiTurnNow(state.game.mode, state.game.frame, AI_SEAT)) {
+    handleAiFoul(plan, canManual, countsBefore, before, res);
+    refreshScore();
+    refreshNotice();
     return;
   }
 
   if (plan.prompt) {
     const pr = plan.prompt;
+    manualOffer = null;                           // 已按机械规则判 Miss，不再给手动入口
     askChoice(
       pr.title,
       pr.sub,
@@ -552,21 +684,132 @@ function onShotSettled(res: ShotResult): void {
   if (plan.targetCleared) aim.targetId = null;
   if (plan.beginPlaceCue) beginPlaceCueBall();
   if (plan.toast) toast(plan.toast);
+  if (canManual) toast(`${plan.toast ? plan.toast + ' · ' : ''}按 J 可判 Miss`);
   refreshScore();
   refreshNotice();
+}
+
+/** 把 respotPendingColours 的结果写回 BallLayout[]（保留 kind/value/hex 等字段） */
+function mergeRespotted(ballsIn: readonly BallLayout[], next: readonly { id: string; x: number; z: number; onTable?: boolean }[]): BallLayout[] {
+  return ballsIn.map(b => {
+    const o = next.find(x => x.id === b.id);
+    return o ? { ...b, x: o.x, z: o.z, onTable: o.onTable !== false } : { ...b };
+  });
+}
+
+/** 出杆前 frame（来自 startShot 存的快照；没有快照时以当前 frame 代） */
+function snapshotPracticeFrame(): Frame | null {
+  const snap = state.game.snapshot;
+  return snap ? cloneFrame(snap.frame) : null;
+}
+
+/**
+ * AI 作为对手时对犯规 / Miss 的自主决策（T13）：
+ * · 机械 Miss 询问（plan.prompt）→ 按比分选「重打 / 自己打」；
+ * · 可手动判 Miss（canManual）→ 走 applyManualMiss（连 Miss 计数沿用 updateMissCounts），再选「重打 / 自己打」；
+ * 边缘情况（快照缺失等）一律兜底为「自己接手」，绝不卡住。
+ */
+function handleAiFoul(
+  plan: SettlePlan,
+  canManual: boolean,
+  countsBefore: [number, number],
+  before: Frame | null,
+  res: ShotResult,
+): void {
+  const f = state.game.frame;
+  // 1) 机械 Miss 询问：AI 自己选
+  if (plan.prompt) {
+    const dec = aiFoulDecision({
+      frameAfter: f, offender: plan.prompt.offender, manualEligible: false, mechanicalMiss: true,
+    });
+    manualOffer = null;
+    if (dec.choice === 'replay' && replayAfterMiss(plan.prompt.offender)) {
+      toast(`${plan.toast || 'Miss'} · AI 让你从原位重打`);
+    } else {
+      if (plan.toast) toast(`${plan.toast} · AI 接手`);
+      if (plan.beginPlaceCue) beginPlaceCueBall();
+    }
+    return;
+  }
+  // 2) 手动判 Miss：AI 自己决定是否判、再决定重打 / 自己打
+  if (canManual && before && manualOffer) {
+    const offer = manualOffer;
+    const dec = aiFoulDecision({
+      frameAfter: f, offender: offer.offender, manualEligible: true, mechanicalMiss: false,
+    });
+    if (dec.callMiss) {
+      const out = applyManualMiss(before, res, offer.layout, { missCounts: countsBefore });
+      if (!out.eligible) {
+        manualOffer = null;
+        if (plan.toast) toast(plan.toast);
+        if (plan.beginPlaceCue) beginPlaceCueBall();
+        return;
+      }
+      manualOffer = null;
+      if (out.frameOver) {
+        const resp = respotPendingColours(out.frame, state.balls);
+        state.game.frame = resp.frame;
+        state.balls = mergeRespotted(state.balls, resp.balls);
+        state.game.missCount = out.missCounts || state.game.missCount;
+        state.game.placedInHand = false;
+        placeAll();
+        showScorecard(state.game.frame, `${state.game.frame.players[out.offender].name} 连续三次 Miss，判负`, state.game.fouls);
+        return;
+      }
+      const counts = out.missCounts || state.game.missCount;
+      const consecutive = counts[out.offender] || 1;
+      let nextFrame = out.frame;
+      let nextBalls = state.balls;
+      let toastMsg: string;
+      if (dec.choice === 'replay' && out.choice) {
+        // 台面回到出杆前（AI 要求犯规方从原位重打）；罚分保留
+        nextFrame = out.choice.replay;
+        const snap = state.game.snapshot;
+        if (snap) {
+          nextBalls = nextBalls.map(b => {
+            const o = snap.balls.find(x => x.id === b.id);
+            return o ? { ...b, x: o.x, z: o.z, onTable: o.onTable !== false } : { ...b };
+          });
+        }
+        toastMsg = `AI 判 Miss：${nextFrame.players[out.offender].name} 从原位重打（连续第 ${consecutive} 次）`;
+      } else {
+        if (out.choice) nextFrame = out.choice.playOn;
+        toastMsg = `AI 判 Miss（连续第 ${consecutive} 次）· 罚 ${offer.points} 分 · AI 接手`;
+      }
+      const resp = respotPendingColours(nextFrame, nextBalls);
+      state.game.frame = resp.frame;
+      state.balls = mergeRespotted(nextBalls, resp.balls);
+      state.game.missCount = counts;
+      state.game.placedInHand = false;
+      placeAll();
+      if (resp.frame.handInHand && resp.frame.turn === AI_SEAT) beginPlaceCueBall();
+      toast(toastMsg);
+      refreshScore();
+      refreshNotice();
+      return;
+    }
+    // 不判 Miss：保持犯规结算（若手中球，AI 自动在 D 区摆母球）
+    manualOffer = null;
+    if (plan.toast) toast(plan.toast);
+    if (plan.beginPlaceCue) beginPlaceCueBall();
+    return;
+  }
+  // 3) 其他
+  if (plan.beginPlaceCue) beginPlaceCueBall();
+  if (plan.toast) toast(plan.toast);
 }
 
 /* ── 手中球（H / 犯规后母球落袋） ── */
 
 export function beginPlaceCueBall(): boolean {
   if (play.active) return false;
+  if (aiTurnNow(state.game.mode, state.game.frame, AI_SEAT)) return false;   // AI 的手中球由 tickAi 自动落位
   charge.active = false;                        // 半按着的拉杆要作废
   charge.pull = 0;
   aim.power = 0;
   refreshHud();
   state.placingCue = true;
   state.game.placedInHand = false;
-  state.game.frame.handInHand = true;
   refreshNotice();
   return true;
 }
@@ -578,6 +821,7 @@ export function cancelPlaceCueBall(): void {
 
 /** 手中球：把母球放到 D 区内。越界会被夹回，与其他球重叠则拒绝。 */
 export function placeCueBallAt(x: number, z: number): boolean {
+  if (aiTurnNow(state.game.mode, state.game.frame, AI_SEAT)) return false;
   if (!placeCueInD(state.balls, x, z)) return false;
   state.game.placedInHand = true;
   state.placingCue = false;
@@ -590,18 +834,196 @@ export function placeCueBallAt(x: number, z: number): boolean {
   return true;
 }
 
+/* ── T13：人机对战运行时（AI 回合 / 手中球 / 自由球申报 / 手动 Miss） ── */
+
+/** 当前是否轮到 AI（AI 模式 + 未局终 + turn === 1） */
+export function isAiTurnNow(): boolean {
+  return aiTurnNow(state.game.mode, state.game.frame, AI_SEAT);
+}
+
+/** 玩家输入是否应被锁住（AI 回合 / AI 思考中）。手动 Miss 待决时不锁：玩家直接出杆即「自己接手」。 */
+export function aiLocked(): boolean {
+  if (duelHooks.modeLabel) return false;                 // 好友房走自己的锁
+  return isAiTurnNow();
+}
+
+/** 手动 Miss 入口是否可用（给按钮 / 菜单显示用） */
+export function manualMissOffer(): { offender: PlayerIndex; reason: string | null; points: number } | null {
+  if (!manualOffer) return null;
+  const f = state.game.frame;
+  if (f.over || manualOffer.chooser !== f.turn) return null;
+  return { offender: manualOffer.offender, reason: manualOffer.reason, points: manualOffer.points };
+}
+
+/** 玩家请求手动判 Miss（J 键 / 「判 Miss」按钮）。AI 的回合由 AI 自己决定，这里不处理。
+    返回是否成功进入选择。 */
+export function callManualMiss(): boolean {
+  const offer = manualOffer;
+  if (!offer) {
+    toast(isPractice(state.game) ? '练习模式不判 Miss' : '当前没有可判 Miss 的犯规');
+    return false;
+  }
+  if (duelHooks.modeLabel) { toast('好友房里请用房间内的 Miss 选择'); return false; }
+  if (isAiTurnNow()) { toast('轮到 AI 决定是否判 Miss'); return false; }
+  const f = state.game.frame;
+  if (f.over || offer.chooser !== f.turn) { manualOffer = null; return false; }
+  const out = applyManualMiss(offer.frameBefore, offer.res, offer.layout, { missCounts: offer.missCounts });
+  if (!out.eligible) { manualOffer = null; toast('这一杆不符合判 Miss 的条件'); return false; }
+  manualOffer = null;
+
+  const offenderName = f.players[offer.offender].name;
+  const chooserName = f.players[offer.chooser].name;
+  const counts = out.missCounts || state.game.missCount;
+  const consecutive = counts[offer.offender] || 1;
+
+  if (out.frameOver) {
+    const resp = respotPendingColours(out.frame, state.balls);
+    state.game.frame = resp.frame;
+    state.balls = mergeRespotted(state.balls, resp.balls);
+    state.game.missCount = counts;
+    state.game.placedInHand = false;
+    placeAll();
+    refreshScore();
+    refreshNotice();
+    showScorecard(state.game.frame, `${offenderName} 连续三次 Miss，判负`, state.game.fouls);
+    return true;
+  }
+  if (!out.choice) return false;
+  const choice = out.choice;
+  // 先落「判 Miss」后的状态，再让对手选：自己接手 / 让他从原位重打
+  const applyChoice = (replay: boolean): void => {
+    let target = replay ? choice.replay : choice.playOn;
+    let balls = state.balls;
+    if (replay) {
+      const snap = state.game.snapshot;
+      if (snap) balls = balls.map(b => {
+        const o = snap.balls.find(x => x.id === b.id);
+        return o ? { ...b, x: o.x, z: o.z, onTable: o.onTable !== false } : { ...b };
+      });
+    }
+    const resp = respotPendingColours(target, balls);
+    state.game.frame = resp.frame;
+    state.balls = mergeRespotted(balls, resp.balls);
+    state.game.missCount = counts;
+    state.game.placedInHand = false;
+    if (resp.frame.handInHand) beginPlaceCueBall();
+    placeAll();
+    refreshScore();
+    refreshNotice();
+    toast(replay
+      ? `${offenderName} 被判 Miss · 从原位重打（连续第 ${consecutive} 次）`
+      : `${offenderName} 被判 Miss（连续第 ${consecutive} 次）· ${chooserName} 接手`);
+  };
+  askChoice(
+    `${offenderName} 被判 Miss（连续第 ${consecutive} 次）`,
+    `罚 ${offer.points} 分${offer.reason ? `（${offer.reason}）` : ''}。你可以就在这儿接手，或让他从原位重打。`,
+    '就在这儿打', '让他重打',
+    () => { applyChoice(false); },
+    () => { applyChoice(true); },
+  );
+  toast(`${offenderName} 犯规：判 Miss（连续第 ${consecutive} 次）`);
+  refreshScore();
+  refreshNotice();
+  return true;
+}
+
+/** 玩家点选自由球申报（null = 不指定）。只在玩家回合的自由球状态生效。 */
+export function nominateFreeBallForPlayer(ballId: string | null): boolean {
+  const f = state.game.frame;
+  if (!f.freeBall || f.over) return false;
+  if (isAiTurnNow()) return false;
+  if (duelHooks.modeLabel) return false;
+  if (ballId != null) {
+    const ok = freeBallCandidates(f, state.balls).some(c => c.id === ballId);
+    if (!ok) { toast('这颗球不能作为自由球申报'); return false; }
+  }
+  state.game.frame = applyFreeBallNomination(f, ballId);
+  const nominee = currentFreeBallNominee(state.game.frame);
+  toast(nominee ? `自由球：指定 ${labelOf(nominee)}` : '自由球：不指定（先碰哪颗算哪颗）');
+  refreshScore();
+  refreshNotice();
+  return true;
+}
+
+/** 自由球申报菜单的数据（UI 用）：当前是否可申报、候选、当前申报 */
+export function freeBallMenuState(): { available: boolean; candidates: FreeBallCandidate[]; nominee: string | null } {
+  const f = state.game.frame;
+  const available = !!f.freeBall && !f.over && !isAiTurnNow() && !duelHooks.modeLabel && !state.placingCue && !play.active;
+  return {
+    available,
+    candidates: available ? freeBallCandidates(f, state.balls) : [],
+    nominee: currentFreeBallNominee(f),
+  };
+}
+
+/** AI 回合持有球（手中球 / 母球离台）：在 D 区空位放下母球 */
+function aiPlaceCue(): boolean {
+  const p = freeSpotInD(state.balls);
+  if (!placeCueInD(state.balls, p.x, p.z)) return false;
+  state.game.placedInHand = true;
+  state.placingCue = false;
+  placeAll();
+  return true;
+}
+
+/**
+ * 人机对战 AI 回合推进（每帧由主循环调用，tickAi(dtMs)）：
+ * 1. 只在 AI 模式、未局终、轮到 AI 时工作；玩家回合 / 弹层开着 / 回放中不推进。
+ * 2. AI 思考延迟 AI_THINK_MS（约 0.45s）：期间 isAiTurnNow 为真 → input 被 aiLocked() 锁住。
+ * 3. 延迟到点：处理手中球（自动 D 区落位）→ 调 aiPlanFromState → 落位、申报自由球 → startShot(shot, {byAi:true})。
+ *    AI 出杆与玩家完全同一条 simulateShot → 回放 → settleTable → onShotSettled 路径。
+ */
+export function tickAi(dtMs: number): void {
+  const g = state.game;
+  if (duelHooks.modeLabel) return;
+  const over = g.frame.over || g.frame.phase === 'over';
+  if (g.mode !== 'ai' || over || g.frame.turn !== AI_SEAT) {
+    aiRuntime.thinking = false; aiRuntime.acc = 0;
+    return;
+  }
+  if (play.active) { aiRuntime.acc = 0; return; }
+  // 弹层 / 帮助 / 提示卡开着时先等（避免在玩家做选择时抢跑）
+  if (helpShown() || promptShown() || scorecardShown()) return;
+  if (state.placingCue) { state.placingCue = false; state.game.placedInHand = false; }   // AI 回合不应停在摆母球态
+  aiRuntime.thinking = true;
+  aiRuntime.acc += Math.max(0, dtMs || 0);
+  if (aiRuntime.acc < AI_THINK_MS) return;
+  aiRuntime.acc = 0;
+  aiRuntime.thinking = false;
+
+  // AI 手中球：自动落位（chooseShot 的落点会在 aiPlanFromState 里再校正）
+  if (needsCuePlacement(g, state.balls)) aiPlaceCue();
+
+  const plan = aiPlanFromState(state.balls, g.frame, g.aiLevel);
+  if (!plan) return;
+  // 落位（开球线路 / 手中球）与自由球申报
+  state.balls.length = 0;
+  for (const b of plan.balls) state.balls.push(b);
+  state.game.frame = cloneFrame(plan.frame);
+  state.game.placedInHand = true;
+  placeAll();
+  const shot = aiShotFromPlan(plan);
+  const note = plan.aimNote ? ` · ${plan.aimNote}` : '';
+  toast(`AI（${aiLevelInfo(g.aiLevel).label}）出杆${note}`);
+  aim.yaw = shot.yaw ?? aim.yaw;
+  aim.power = Math.min(1, Math.max(0, shot.power ?? 0.3));
+  startShot(shot, { byAi: true });
+}
+
 /* ── HUD 刷新 ── */
 
 export function refreshNotice(): void {
-  let msg = '';
-  if (state.placingCue) msg = '手中球：点击 D 区放下母球（右键取消）';
-  else if (state.game.frame.handInHand && !state.game.placedInHand) msg = '手中球：点 D 区放下母球';
-  else if (state.game.frame.freeBall) msg = '自由球：这一杆任何球都算目标球';
-  else if (state.game.frame.handInHand) msg = '手中球：只能朝 D 区外打';
-  else {
-    const t = touchingBallOn(state.balls, state.game.frame);
-    if (t) msg = `贴球：母球贴着${labelOf(t)}，必须往反方向打`;
-  }
+  const f = state.game.frame;
+  const aiTurn = aiTurnNow(state.game.mode, f, AI_SEAT);
+  const msg = noticeText({
+    placingCue: state.placingCue,
+    mode: state.game.mode,
+    frame: f,
+    balls: state.balls,
+    aiTurn,
+    aiLevelLabel: aiLevelInfo(state.game.aiLevel).label,
+    aiThinking: aiRuntime.thinking || (aiTurn && aiRuntime.acc < AI_THINK_MS),
+  });
   setNotice(msg);
 }
 
@@ -613,6 +1035,7 @@ export function refreshScore(): void {
   renderScore({
     mode: state.game.mode,
     modeLabel: duelHooks.modeLabel ? duelHooks.modeLabel() : undefined,
+    aiLevelLabel: state.game.mode === 'ai' ? aiLevelInfo(state.game.aiLevel).label : undefined,
     frame: f,
     best: state.game.best,
     keepTable: state.game.keepTable,

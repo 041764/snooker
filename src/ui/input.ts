@@ -50,7 +50,6 @@ import {
   refreshScore,
   restartGame,
   resetScoreHistory,
-  setMode,
   startReplay,
   startShot,
   undoPractice,
@@ -59,6 +58,9 @@ import {
   nextDrill,
   toggleKeepTable,
   cueBall as cueBallOf,
+  cycleMode,
+  callManualMiss,
+  aiLocked,
 } from './session';
 import {
   askChoice,
@@ -91,6 +93,7 @@ const clamp = (v: number, lo: number, hi: number): number => Math.min(hi, Math.m
 /** A / D 转身（Shift 细调）；方向键调击球点（指针锁定时塞盘够不着，所以键盘必须有） */
 export function updateAimKeys(dtSec: number): void {
   if (play.active) return;
+  if (aiLocked()) return;                        // T13：AI 回合 / 待判 Miss 时不响应方向键
   const fine = held.has('ShiftLeft') || held.has('ShiftRight');
   let turn = 0;
   if (held.has('KeyA')) turn -= 1;
@@ -292,6 +295,7 @@ export function bindInput(stage: Stage, hooks: InputHooks = {}): { tick: (dtSec:
 
   canvas.addEventListener('pointerdown', e => {
     if (play.active) return;
+    if (aiLocked()) return;                              // T13：AI 回合 / 待判 Miss 时不蓄力、不摆母球
     if (lockedOut()) return;                             // T8：编辑器 / 球形面板 / 教程等占用输入
     if (STATE.placingCue) { drag.btn = -1; return; }     // 摆母球时不拉杆，顺手清掉按键态
     if (promptShown() || scorecardShown()) return;       // 弹层开着时不许出杆
@@ -354,6 +358,7 @@ export function bindInput(stage: Stage, hooks: InputHooks = {}): { tick: (dtSec:
 
   canvas.addEventListener('pointermove', e => {
     if (play.active) return;
+    if (aiLocked()) return;
     if (lockedOut()) return;
     if (STATE.placingCue) return;
     if (isTouchLike(e) || pts.has(e.pointerId)) {
@@ -499,6 +504,7 @@ export function bindInput(stage: Stage, hooks: InputHooks = {}): { tick: (dtSec:
   const hitPoint = new THREE.Vector3();
 
   canvas.addEventListener('pointerup', e => {
+    if (aiLocked()) return;
     if (!STATE.placingCue || play.active) return;
     if (e.button !== 0) { cancelPlaceCueBall(); return; }   // 右键取消
     if (document.pointerLockElement === canvas) {
@@ -648,6 +654,7 @@ export function bindInput(stage: Stage, hooks: InputHooks = {}): { tick: (dtSec:
       return;
     }
     if (e.key === 'Enter') {
+      if (aiLocked()) { toast('轮到 AI 出杆，请稍候'); return; }
       // T5：预设力度经手感曲线（线性=原样 / 柔和=低段更细腻）换算后出杆
       const r = startShot(shotFromAim(effectivePower()));
       if (r) { toast(`按预设 ${Math.round(aim.powerPreset * 100)}% 出杆`); hooks.events?.shot?.(); }
@@ -690,19 +697,24 @@ export function bindInput(stage: Stage, hooks: InputHooks = {}): { tick: (dtSec:
       if (d) toast(`球型：${d.label}`);
       return;
     }
-    // M 切模式（练习 ⇄ 热座）
+    // M 切模式（练习 → 热座 → 人机）
     if (e.key === 'm' || e.key === 'M') {
-      setMode(STATE.game.mode === 'match' ? 'practice' : 'match');
+      cycleMode();
+      return;
+    }
+    // J 手动判 Miss（T13）：上一杆犯规、未先碰 ball on 时显示「判 Miss」入口；AI 回合由 AI 自己决定
+    if (e.key === 'j' || e.key === 'J') {
+      callManualMiss();
       return;
     }
     // G 认输
     if (e.key === 'g' || e.key === 'G') {
       if (STATE.game.frame.over) return;
-      askChoice(
-        '确认认输？',
-        `当前轮到 ${STATE.game.frame.players[STATE.game.frame.turn].name}，认输后对手赢下本局。`,
-        '继续打', '认输', null, () => concede(),
-      );
+      const f = STATE.game.frame;
+      const sub = STATE.game.mode === 'ai'
+        ? `当前轮到 ${f.players[f.turn].name}，认输后 AI（${f.players[1].name.replace(/^AI（|）$/g, '') || '对手'}）赢下本局。`
+        : `当前轮到 ${f.players[f.turn].name}，认输后对手赢下本局。`;
+      askChoice('确认认输？', sub, '继续打', '认输', null, () => concede());
       return;
     }
     // H 手中球（练习时在 D 区重新摆母球）

@@ -14,7 +14,8 @@ import {
   powerFromRulerY,
   type PowerCurve,
 } from './gesture';
-import { state as STATE, play, cueBall as cueBallOf, refreshHud, refreshScore, startShot, toggleKeepTable, setMode, shotFromAim } from './session';
+import { state as STATE, play, cueBall as cueBallOf, refreshHud, refreshScore, startShot, toggleKeepTable, cycleMode, cycleAiLevel, aiLocked, shotFromAim } from './session';
+import { aiLevelInfo } from '../core/ai';
 import { legalTargets, selectNextTarget } from './aim';
 import { labelOf } from '../core/rules';
 import { toast } from './hud';
@@ -95,6 +96,7 @@ export function toggleFullscreen(): void {
 /** 击球：按当前预设力度（经手感曲线）出杆，等同 Enter。返回是否成功。 */
 export function shootFromButton(): boolean {
   if (play.active) return false;
+  if (aiLocked()) return false;                            // T13：AI 回合 / 手动 Miss 待决期间锁住出杆
   const r = startShot(shotFromAim(effectivePower()));       // 本局已结束 / 手中球由 startShot 自己提示
   if (r) toast(`按预设 ${Math.round(aim.powerPreset * 100)}% 出杆`);
   return !!r;
@@ -183,11 +185,14 @@ export function bindControls(stage: Stage, hooks: ControlHooks = {}): { sync: ()
   const tmDiff = byId('tm-diff');
   const tmKeep = byId('tm-keep');
   const tmMode = byId('tm-mode');
+  const tmAi = byId('tm-ai');
   const tmAim = byId('tm-aim');
+  const modeName = (): string => (STATE.game.mode === 'ai' ? '人机' : STATE.game.mode === 'match' ? '热座' : '练习');
   const paintMenu = (): void => {
     if (tmDiff) tmDiff.innerHTML = `袋口宽容度 <b>${difficultyName()}</b>`;
     if (tmKeep) tmKeep.innerHTML = `保留台面 <b>${STATE.game.keepTable ? '开' : '关'}</b>`;
-    if (tmMode) tmMode.innerHTML = `模式 <b>${STATE.game.mode === 'match' ? '热座' : '练习'}</b>`;
+    if (tmMode) tmMode.innerHTML = `模式 <b>${modeName()}</b>（练习→热座→人机）`;
+    if (tmAi) tmAi.innerHTML = `AI 档位 <b>${aiLevelInfo(STATE.game.aiLevel).label}</b>`;
     if (tmAim) tmAim.innerHTML = `触摸瞄准 <b>${touchState.feel === 'soft' ? '柔和' : '标准'}</b>`;
   };
   const closeMenu = (): void => { menu?.classList.remove('show'); tableBtn?.classList.remove('on'); };
@@ -206,7 +211,13 @@ export function bindControls(stage: Stage, hooks: ControlHooks = {}): { sync: ()
     else toast('保留台面只在练习模式里（按 M 切回练习）');
     paintMenu();
   });
-  tmMode?.addEventListener('click', () => { setMode(STATE.game.mode === 'match' ? 'practice' : 'match'); refreshScore(); paintMenu(); });
+  tmMode?.addEventListener('click', () => { cycleMode(); refreshScore(); paintMenu(); });
+  tmAi?.addEventListener('click', () => {
+    const id = cycleAiLevel();
+    toast(`AI 档位：${aiLevelInfo(id).label}${STATE.game.mode === 'ai' ? '' : '（按 M 或点「模式」切到人机对战）'}`);
+    refreshScore();
+    paintMenu();
+  });
   tmAim?.addEventListener('click', () => {
     touchState.feel = touchState.feel === 'soft' ? 'norm' : 'soft';
     store.set('touchAimFeel', touchState.feel);
@@ -368,7 +379,7 @@ export function bindControls(stage: Stage, hooks: ControlHooks = {}): { sync: ()
   const sync = (): void => {
     syncViewButtons();
     syncAidSelect();
-    const dis = play.active || STATE.game.frame.over;
+    const dis = play.active || STATE.game.frame.over || aiLocked();
     if (shootBtn && dis !== lastShootDis) { shootBtn.disabled = dis; lastShootDis = dis; }
     const eOn = aim.elevation > 0.01;
     if (elevBtn && eOn !== lastElevOn) { elevBtn.classList.toggle('on', eOn); lastElevOn = eOn; }

@@ -210,9 +210,11 @@ export function hideScorecard(): void {
 
 /* ── 计分条 ── */
 export interface ScoreView {
-  mode: 'practice' | 'match';
+  mode: 'practice' | 'match' | 'ai';
   /** 可选：覆盖模式标签（好友房用「好友房」） */
   modeLabel?: string;
+  /** 人机对战：AI 档位显示名（如「进阶」） */
+  aiLevelLabel?: string;
   frame: Frame;
   best: number;
   keepTable: boolean;
@@ -227,16 +229,16 @@ export function renderScore(v: ScoreView): void {
   const modeEl = byId('modelabel');
   const body = byId('scorebody');
   const drillBtn = byId<HTMLButtonElement>('drillbtn');
-  if (modeEl) modeEl.textContent = v.modeLabel ?? (v.mode === 'match' ? '热座' : '练习');
-  // 球型按钮：练习模式常显（点它或按 B 打开球形面板）；热座隐藏
+  if (modeEl) modeEl.textContent = v.modeLabel ?? (v.mode === 'ai' ? `人机${v.aiLevelLabel ? `·${v.aiLevelLabel}` : ''}` : v.mode === 'match' ? '热座' : '练习');
+  // 球型按钮：练习模式常显（点它或按 B 打开球形面板）；热座 / 人机隐藏
   if (drillBtn) {
-    drillBtn.style.display = v.mode === 'match' ? 'none' : '';
+    drillBtn.style.display = v.mode === 'practice' ? '' : 'none';
     drillBtn.innerHTML = `球型 · ${v.drillButton} <kbd>B</kbd>`;
   }
   if (!body) return;
 
   const f = v.frame;
-  if (v.mode === 'match') {
+  if (v.mode === 'match' || v.mode === 'ai') {
     body.innerHTML = f.players.map((p, i) => {
       const up = i === f.turn && !f.over;
       return `<span class="${up ? 'up' : ''}">${p.name} <b>${p.score}</b>${up ? '  ▲' : ''}</span>`;

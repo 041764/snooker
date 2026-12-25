@@ -17,6 +17,7 @@ import {
   clampToD,
   cloneFrame,
   concede as concedeFrame,
+  isManualMissEligible,
   newFrame,
   replayFrameAfterMiss,
   respotPendingColours,
@@ -26,8 +27,15 @@ import {
 import type { BallPosition, Frame, PlayerIndex, RuleEvent } from '../core/rules';
 import { DRILLS as CORE_DRILLS, frameFromBuild } from '../core/drills';
 import type { DrillDef } from '../core/drills';
+import type { AiLevel } from '../core/ai';
 
-export type Mode = 'practice' | 'match';
+/** 模式：practice 练习 / match 热座 / ai 人机对战（T13） */
+export type Mode = 'practice' | 'match' | 'ai';
+
+/** 模式循环：练习 → 热座 → 人机 → 练习（M 键 / 球桌设置菜单共用） */
+export function nextMode(mode: Mode): Mode {
+  return mode === 'practice' ? 'match' : mode === 'match' ? 'ai' : 'practice';
+}
 
 export interface Snapshot {
   balls: BallPosition[];
@@ -51,9 +59,10 @@ export interface GameState {
   drill: number;                 // 当前球型（N 循环）
   missCount: [number, number];   // 连续 Miss 次数（三连判负）
   fouls: FoulRecord[];           // 犯规记录（记分卡用）
+  aiLevel: AiLevel;              // 人机对战：AI 档位（其余模式忽略）
 }
 
-export function newGameState(opts?: { mode?: Mode; best?: number; keepTable?: boolean }): GameState {
+export function newGameState(opts?: { mode?: Mode; best?: number; keepTable?: boolean; aiLevel?: AiLevel }): GameState {
   return {
     mode: opts?.mode ?? 'practice',
     frame: newFrame(),
@@ -65,10 +74,13 @@ export function newGameState(opts?: { mode?: Mode; best?: number; keepTable?: bo
     drill: 0,
     missCount: [0, 0],
     fouls: [],
+    aiLevel: opts?.aiLevel ?? 'advanced',
   };
 }
 
 export const isPractice = (g: GameState): boolean => g.mode === 'practice';
+/** 对局模式（热座 / 人机）：会换手、罚分、弹 Miss 与判罚提示 */
+export const isMatchLike = (g: GameState): boolean => g.mode !== 'practice';
 
 /* ── 球位工具 ── */
 
@@ -223,6 +235,10 @@ export interface SettlePlan {
   bestChanged: boolean;            // best 变大，调用方落盘
   keepTableUsed: boolean;          // 练习保留台面：母球已放回，对象球留在原地
   targetCleared: boolean;          // 选中的目标球随这一杆作废
+  /** 手动 Miss 入口（T13）：对局中这一杆是犯规、未先碰 ball on、且尚未按机械规则判 Miss */
+  manualEligible: boolean;
+  /** 手动 Miss 入口的出杆方 */
+  manualOffender: PlayerIndex;
 }
 
 /**
@@ -260,6 +276,8 @@ export function settleShot(
     bestChanged: false,
     keepTableUsed: false,
     targetCleared: true,
+    manualEligible: false,
+    manualOffender: offender,
   };
 
   let next: GameState = {
@@ -290,7 +308,11 @@ export function settleShot(
     return plan;
   }
 
-  if (missOut.miss && g.mode === 'match') {
+  // 手动 Miss 入口（T13）：犯规、未先碰 ball on、且没有按机械规则判 Miss → 由对手/裁判决定是否判 Miss
+  plan.manualEligible = !missOut.miss && !frame.over && g.mode !== 'practice'
+    && !!foul && isManualMissEligible(frameBefore, res, layout);
+
+  if (missOut.miss && g.mode !== 'practice') {
     const n = missOut.missCounts[offender];
     const name = frame.players[offender].name;
     plan.game = next;
@@ -319,7 +341,7 @@ export function settleShot(
     return plan;
   }
 
-  if (g.mode === 'match') {
+  if (g.mode !== 'practice') {
     if (frame.handInHand) {
       plan.beginPlaceCue = true;
       plan.toast = '手中球：点击 D 区放下母球';
