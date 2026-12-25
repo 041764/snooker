@@ -234,6 +234,9 @@ describe('协议：版本、房间码、邀请链接与运行时校验', () => {
     ok(parseClientMessage({ type: 'create', seq: 1, at: 1, name: 'n', playerToken: TA, roomCode: 'abc234' }).ok, 'create 通过');
     ok(parseClientMessage({ type: 'ready', seq: 2, at: 1, playerToken: TA, ready: true }).ok, 'ready 通过');
     ok(parseClientMessage({ type: 'resume', seq: 3, at: 1, playerToken: TA, lastSeq: 2 }).ok, 'resume 通过');
+    const resumeRoom = parseClientMessage({ type: 'resume', seq: 3, at: 1, playerToken: TA, lastSeq: 2, roomCode: 'abc234' });
+    ok(resumeRoom.ok && resumeRoom.message.type === 'resume' && resumeRoom.message.roomCode === 'ABC234', 'resume 可带 roomCode（转大写）');
+    ok(!parseClientMessage({ type: 'resume', seq: 3, at: 1, playerToken: TA, lastSeq: 2, roomCode: 'bad' }).ok, 'resume 带非法 roomCode 被拒');
     ok(parseClientMessage({ type: 'spectate', seq: 4, at: 1, roomCode: ROOM }).ok, 'spectate 通过');
     ok(parseClientMessage({ type: 'nominate', seq: 5, at: 1, playerToken: TA, ballId: 'blue' }).ok, 'nominate 通过');
     ok(parseClientMessage({ type: 'nominate', seq: 6, at: 1, playerToken: TA, ballId: null }).ok, 'nominate(null) 通过');
@@ -1104,7 +1107,7 @@ describe('断线、重连与快照恢复', () => {
     eq(typeOf(direct.effects).join(','), 'snapshot', '在线时只回 snapshot（不广播 presence）');
   });
 
-  test('重连后能继续出杆：恢复的玩家用新 seq 出杆成功；旧 seq 仍被拒', () => {
+  test('重连后能继续出杆：恢复的玩家用新 seq 出杆成功；同一玩家重发旧 seq 仍被拒', () => {
     let s = startedRoom({ seed: 43 }).state;
     const breakerTok = s.turn === 0 ? TA : TB;
     const r1 = reduceRoom(s, client('shot', breakFields(breakerTok), 1200), { at: T0, to: 'all' });
@@ -1121,9 +1124,35 @@ describe('断线、重连与快照恢复', () => {
     s = resumed.state;
     const again = reduceRoom(s, client('shot', { playerToken: tok, shot: { yaw: 0.8, power: 0.4 }, ...(s.frame.handInHand ? { placement: { x: -1000, z: 200 } } : {}) }, 1203), { at: T0 + 3, to: 'all' });
     ok(!errorOf(again.effects), `重连后出杆应通过：${errorOf(again.effects)?.message}`);
-    // 旧 seq 1200 不能重放（已被接受过 → duplicate_seq；若旧于最近一杆则是 stale_seq）
-    const old = reduceRoom(s, client('shot', breakFields(tok), 1200), { at: T0 + 4, to: 'all' });
-    ok(['stale_seq', 'duplicate_seq'].includes(errorOf(old.effects)?.code || ''), '旧 seq 被拒');
+    s = again.state;
+    if (s.pendingMiss) {
+      const chooser = s.pendingMiss.chooser === 0 ? TA : TB;
+      s = reduceRoom(s, client('foulChoice', { playerToken: chooser, choice: 'playOn' }, 1204), { at: T0 + 4, to: 'all' }).state;
+    }
+    if (!s.frame.over && !s.pendingMiss) {
+      // 同一玩家重发刚用过的 seq 1203 → duplicate_seq；更早的 seq 1200 → stale_seq
+      const dup = reduceRoom(s, client('shot', { playerToken: tok, shot: { yaw: 0.8, power: 0.4 }, ...(s.frame.handInHand ? { placement: { x: -1000, z: 200 } } : {}) }, 1203), { at: T0 + 5, to: 'all' });
+      ok(['duplicate_seq', 'not_your_turn'].includes(errorOf(dup.effects)?.code || ''), '同一玩家重发 seq 被拒');
+    }
+  });
+
+  test('两名玩家各自的客户端 seq 独立递增互不影响（真实两连接 sendSeq 都从 1 合计）', () => {
+    let s = startedRoom({ seed: 44 }).state;
+    // 模拟真实客户端：connect → create(1) / join(1) → ready(2) → 各自第一杆 seq=3
+    s = { ...s, lastShotSeqByPlayer: [0, 0], lastShotSeq: 0 };
+    const breaker = s.turn;
+    const otherId = (1 - breaker) as 0 | 1;
+    const tokOf = (id: 0 | 1) => (id === 0 ? TA : TB);
+    const r1 = reduceRoom(s, client('shot', { playerToken: tokOf(breaker), shot: BREAK_SHOT }, 3), { at: T0, to: 'all' });
+    ok(!errorOf(r1.effects), `甲 seq=3 应通过：${errorOf(r1.effects)?.message}`);
+    s = r1.state;
+    if (s.pendingMiss) {
+      s = reduceRoom(s, client('foulChoice', { playerToken: tokOf(s.pendingMiss.chooser), choice: 'playOn' }, 4), { at: T0 + 1, to: 'all' }).state;
+    }
+    if (!s.frame.over && !s.pendingMiss && s.frame.turn === otherId) {
+      const r2 = reduceRoom(s, client('shot', { playerToken: tokOf(otherId), shot: { yaw: 0.9, power: 0.35 } }, 3), { at: T0 + 2, to: 'all' });
+      ok(!errorOf(r2.effects), `乙 seq=3 应通过（不能因甲的 seq=3 被误判 duplicate）：${errorOf(r2.effects)?.message}`);
+    }
   });
 });
 

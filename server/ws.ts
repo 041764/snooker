@@ -190,6 +190,11 @@ export class WsConnection {
     if (hb) {
       this.pingTimer = setInterval(() => {
         if (this.closed) return;
+        // 半开连接（对端静默掉线，收不到 FIN）：连续两个心跳周期没有任何入站帧（含 pong）→ 回收
+        if (Date.now() - this.lastSeenAt > hb * 2 + 1000) {
+          this.destroy();
+          return;
+        }
         try { this.rawWrite(encodeFrame(WS_OPCODE.PING, Buffer.alloc(0))); } catch { /* closed */ }
       }, hb);
       if (typeof this.pingTimer.unref === 'function') this.pingTimer.unref();

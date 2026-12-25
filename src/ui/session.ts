@@ -16,7 +16,7 @@ import {
   onLabel,
   respotPendingColours,
 } from '../core/rules';
-import type { Frame, PlayerIndex } from '../core/rules';
+import type { BallPosition, Frame, PlayerIndex } from '../core/rules';
 import { AI_LEVELS, aiLevelInfo } from '../core/ai';
 import type { AiLevel } from '../core/ai';
 import { AI_SEAT, PLAYER_SEAT, aiFoulDecision, aiPlanFromState, aiShotFromPlan, freeSpotInD } from '../core/ai-match';
@@ -94,7 +94,8 @@ interface ManualMissOffer {
   offender: PlayerIndex;
   chooser: PlayerIndex;
   frameBefore: Frame;
-  layout: BallLayout[];
+  /** 出杆前球位（BallPosition[]，来自 startShot 时的 snapshot） */
+  layout: BallPosition[];
   res: ShotResult;
   missCounts: [number, number];
   reason: string | null;
@@ -628,14 +629,17 @@ function onShotSettled(res: ShotResult): void {
   if (plan.bestChanged) store.set('bestBreak', state.game.best);
   placeAll();
 
-  // 手动 Miss 候选（T13）：在给玩家 / AI 决定之前先算出来
+  // 手动 Miss 候选（T13）：在给玩家 / AI 决定之前先算出来。
+  // isManualMissEligible / applyManualMiss 需要**出杆前**的摆位（判贴球与「出杆前有没有通路」），
+  // 所以取 snapshot（startShot 存的出杆前球位）而不是 plan.balls（出杆后的球位）。
   const canManual = plan.manualEligible && !!before && !plan.prompt;
-  manualOffer = canManual && !isPractice(state.game)
+  const preLayout = state.game.snapshot ? state.game.snapshot.balls.map(b => ({ ...b })) : null;
+  manualOffer = canManual && preLayout && !isPractice(state.game)
     ? {
       offender,
       chooser: state.game.frame.turn,
       frameBefore: before!,
-      layout: plan.balls.map(b => ({ ...b })),
+      layout: preLayout,
       res,
       missCounts: countsBefore,
       reason: plan.foul ? plan.foul.reason : null,

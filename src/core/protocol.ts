@@ -175,6 +175,8 @@ export interface ResumeMessage extends ClientEnvelope {
   playerToken: string;
   /** 客户端最后已知的房间广播 seq；服务端据此回 snapshot（upToDate 标记是否已追平） */
   lastSeq: number;
+  /** 可选：要恢复的房间码（客户端身份里存了）；带它时只在指定房间恢复，避免同令牌跨房间歧义 */
+  roomCode?: string;
 }
 
 export interface SpectateMessage extends ClientEnvelope {
@@ -709,7 +711,13 @@ export function parseClientMessage(raw: unknown): ParseClientMessageResult {
       const playerToken = readToken(r.playerToken);
       if (!playerToken) return { ok: false, error: 'playerToken 非法' };
       if (!isInt(r.lastSeq) || r.lastSeq < 0) return { ok: false, error: 'lastSeq 必须是非负整数' };
-      return { ok: true, message: { ...env, type: 'resume', playerToken, lastSeq: r.lastSeq } };
+      const msg: ResumeMessage = { ...env, type: 'resume', playerToken, lastSeq: r.lastSeq };
+      if (r.roomCode !== undefined) {
+        const rc = readRoomCode(r.roomCode);
+        if (!rc) return { ok: false, error: 'roomCode 必须是 6 位字母数字' };
+        msg.roomCode = rc;
+      }
+      return { ok: true, message: msg };
     }
     case 'spectate': {
       const roomCode = readRoomCode(r.roomCode);

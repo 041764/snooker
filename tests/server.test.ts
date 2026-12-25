@@ -2,7 +2,7 @@
    覆盖：创建/加入/满员/ready 开局、双方出杆广播（至 A/B/观战者）、非当前玩家被拒、断线重连 resume、
    观战只读、认输、离开、邀请链接解析、模糊输入、空闲房间清理（注入时钟）、健康检查与静态站点。 */
 
-import { afterEach, describe, expect, test } from 'vitest';
+import { afterEach, describe, expect, test, vi } from 'vitest';
 import { createRoomServer } from '../server/http';
 import type { RoomServerHandle } from '../server/http';
 import { encodeFrame, decodeFrame, isValidHandshake, acceptKey, WS_OPCODE } from '../server/ws';
@@ -891,5 +891,163 @@ describe('房间空闲清理：注入时钟 + sweepIdle', () => {
     expect(handle.manager.roomCount).toBe(1);
     await sleep(400);
     expect(handle.manager.roomCount).toBe(0);
+  });
+});
+
+/* ════════════════ 12. 交叉审查回归（T14：4 类 bug 修复后的回归） ════════════════ */
+
+describe('交叉审查回归：观战席释放 / 两名玩家各自 seq / 重试建房 / resume 指定房间 / 名字不被转义', () => {
+  test('观战者断开后观战席立即释放，第 9 个观战者可以进入（修 ConnState 泄漏）', async () => {
+    const { wsUrl, handle } = await boot({});
+    const a = await connect(wsUrl);
+    a.send(env(1, { type: 'create', name: '甲', playerToken: 'tok-A', seed: 31 }));
+    const code = (await a.waitFor('created')).roomCode;
+    const b = await connect(wsUrl);
+    b.send(env(1, { type: 'join', roomCode: code, name: '乙', playerToken: 'tok-B' }));
+    await b.waitFor('joined');
+
+    for (let i = 0; i < 8; i++) {
+      const s = await connect(wsUrl);
+      s.send(env(1, { type: 'spectate', roomCode: code }));
+      await s.waitFor('state');
+      s.ws.close();
+      await s.waitClose();
+    }
+    await sleep(120);
+    const entry = (handle.manager as unknown as { rooms: Map<string, { spectators: Set<unknown> }> }).rooms.get(code)!;
+    expect(entry.spectators.size).toBe(0);
+
+    const s9 = await connect(wsUrl);
+    s9.send(env(1, { type: 'spectate', roomCode: code }));
+    const st = await s9.waitFor('state');
+    expect(st.state.spectators).toBe(1);
+    s9.ws.close();
+  });
+
+  test('两名玩家各自客户端 seq 都从 1 起：先手 seq=3 出杆后，后手 seq=3 仍能出杆（修房间级 lastShotSeq 串台）', async () => {
+    const { wsUrl } = await boot({});
+    const r = await startRoom(wsUrl);
+    const { a, b, breaker, breakerClient, otherClient, breakerToken, otherToken } = r;
+    await breakerClient.waitFor('turn');
+    // 真实 NetClient：create=1 / join=1 / ready=2 → 双方第一杆都是连接级 seq 3
+    breakerClient.send(env(3, { type: 'shot', playerToken: breakerToken, shot: BREAK_SHOT }));
+    const sr = await breakerClient.waitFor('shotResult');
+    await otherClient.waitFor('shotResult');
+    expect(sr.by).toBe(breaker);
+    // 后手用自己连接级 seq=3 出杆：绝不能因先手的 seq=3 被误判 duplicate/stale
+    // （开球若进了球可能还是先手回合，所以结果允许 shotResult 或 not_your_turn）
+    otherClient.send(env(3, { type: 'shot', playerToken: otherToken, shot: { yaw: 0.9, power: 0.35 } }));
+    const out = await Promise.race([
+      otherClient.waitFor('shotResult').then(() => 'shotResult'),
+      otherClient.waitFor('error').then(e => e.code),
+    ]);
+    expect(['shotResult', 'not_your_turn']).toContain(out);
+    void a; void b;
+  });
+
+  test('恶意大 seq 不能卡死房间：只影响自己，对手仍可正常出杆', async () => {
+    const { wsUrl } = await boot({});
+    const r = await startRoom(wsUrl);
+    const { breakerClient, otherClient, breakerToken, otherToken } = r;
+    await breakerClient.waitFor('turn');
+    breakerClient.send(env(999_999_999, { type: 'shot', playerToken: breakerToken, shot: BREAK_SHOT }));
+    await breakerClient.waitFor('shotResult');
+    // 对手不受影响：自己的 seq 正常发出，结果只会是 shotResult 或 not_your_turn
+    otherClient.send(env(4, { type: 'shot', playerToken: otherToken, shot: { yaw: 0.9, power: 0.35 } }));
+    const out2 = await Promise.race([
+      otherClient.waitFor('shotResult').then(() => 'shotResult'),
+      otherClient.waitFor('error').then(e => e.code),
+    ]);
+    expect(['shotResult', 'not_your_turn']).toContain(out2);
+  });
+
+  test('resume 带 roomCode：只在指定房间恢复（找不到回 no_room），不带时仍按令牌查找', async () => {
+    const { wsUrl } = await boot({});
+    const r = await startRoom(wsUrl);
+    const { code } = r;
+    const x = await connect(wsUrl);
+    x.send(env(1, { type: 'resume', playerToken: 'tok-A-7f3a', lastSeq: 0, roomCode: 'ZZZ999' }));
+    expect((await x.waitFor('error')).code).toBe('no_room');
+    x.ws.close();
+
+    const y = await connect(wsUrl);
+    y.send(env(1, { type: 'resume', playerToken: 'tok-A-7f3a', lastSeq: 0, roomCode: code }));
+    const snap = await y.waitFor('snapshot');
+    expect(snap.state.roomCode).toBe(code);
+    y.ws.close();
+  });
+
+  test('create 撞码重试真的换种子：两次相同 seed 的建房不会都失败', async () => {
+    const { wsUrl, handle } = await boot({});
+    const a = await connect(wsUrl);
+    a.send(env(1, { type: 'create', name: '甲', playerToken: 'tok-A', seed: 4242 }));
+    const c1 = (await a.waitFor('created')).roomCode;
+    const b = await connect(wsUrl);
+    b.send(env(1, { type: 'create', name: '乙', playerToken: 'tok-B', seed: 4242 }));
+    const c2 = await b.waitFor('created').catch(async () => {
+      const err = await b.waitFor('error');
+      return { roomCode: `ERR:${err.code}` };
+    });
+    expect(c2.roomCode).not.toBe(c1);
+    expect(c2.roomCode.startsWith('ERR:')).toBe(false);
+    expect(handle.manager.roomCount).toBe(2);
+  });
+
+  test('恶意玩家名原样进入协议数据，但 UI 渲染层会转义（服务端不负责；hud 用 esc）', async () => {
+    // 这里只验证服务端不崩、数据可往返；实际转义由 src/ui/hud.ts 的 esc() 负责
+    const { wsUrl } = await boot({});
+    const a = await connect(wsUrl);
+    a.send(env(1, { type: 'create', name: '<b>x</b>', playerToken: 'tok-A', seed: 17 }));
+    const created = await a.waitFor('created');
+    expect(created.roomCode).toMatch(/^[A-Z0-9]{6}$/);
+  });
+});
+
+describe('交叉审查回归 2：同连接观战→玩家不泄漏 / 心跳超时回收半开连接', () => {
+  test('同一连接先观战再以玩家 token resume → 从 spectators 集合移除，不泄漏观战席', async () => {
+    const { wsUrl, handle } = await boot({});
+    const r = await startRoom(wsUrl);
+    const { code } = r;
+    const entry = (handle.manager as unknown as { rooms: Map<string, { spectators: Set<unknown> }> }).rooms.get(code)!;
+    expect(entry.spectators.size).toBe(0);
+
+    const c = await connect(wsUrl);
+    c.send(env(1, { type: 'spectate', roomCode: code }));
+    await c.waitFor('state');
+    expect(entry.spectators.size).toBe(1);
+
+    c.send(env(2, { type: 'resume', playerToken: 'tok-A-7f3a', lastSeq: 0, roomCode: code }));
+    await c.waitFor('snapshot');
+    expect(entry.spectators.size).toBe(0);
+    c.ws.close();
+  });
+
+  test('心跳：对端静默（不回 pong / 无入站帧）超过 2*heartbeatMs 后连接被回收', async () => {
+    vi.useFakeTimers();
+    try {
+      type Handler = { onMessage: (t: string) => void; onClose: (c: number, r: string) => void };
+      const { EventEmitter } = await import('node:events');
+      const sock = new EventEmitter() as unknown as { write: () => boolean; end: () => void; destroyed: boolean };
+      let destroyed = false;
+      let closed: { code: number; reason: string } | null = null;
+      sock.write = () => true;
+      sock.end = () => {};
+      Object.defineProperty(sock, 'destroyed', { get: () => destroyed });
+      const h: Handler = { onMessage: () => {}, onClose: (code, reason) => { closed = { code, reason }; } };
+      const { WsConnection } = await import('../server/ws');
+      const conn = new WsConnection(sock as never, h as never, { heartbeatMs: 1000 });
+      // 心跳 1、2、3 次：尚未超时（阈值 2*1000+1000 = 3000ms）→ 继续发 ping
+      vi.advanceTimersByTime(1000);
+      expect(closed).toBeNull();
+      vi.advanceTimersByTime(2000);
+      expect(closed).toBeNull();
+      // 第 4 次：lastSeenAt 仍是创建时间，已超过阈值 → 回收
+      vi.advanceTimersByTime(1000);
+      expect(closed).not.toBeNull();
+      expect(conn.isOpen).toBe(false);
+      void destroyed;
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

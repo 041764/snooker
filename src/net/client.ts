@@ -321,6 +321,7 @@ export class NetClient {
       type: 'resume',
       playerToken: this.identity.playerToken,
       lastSeq: this.lastServerSeq,
+      ...(this.identity.roomCode ? { roomCode: this.identity.roomCode } : {}),
     };
     try { this.ws.send(serialize(msg)); } catch { /* 等 onclose 触发重连 */ }
   }
@@ -381,9 +382,10 @@ export class NetClient {
         this.emitConn('resumed', msg as SnapshotMessage);
         this.flushQueue();
       } else if (msg.type === 'error') {
-        // resume 被拒（身份失效）：停止等待，放行队列让上层看到错误
+        // resume 被拒（身份失效）：停止等待，放行队列让上层看到错误（否则断线期间入队的消息永久滞留）
         this.resuming = false;
         this.state = 'open';
+        this.flushQueue();
       }
     }
 

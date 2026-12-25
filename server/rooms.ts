@@ -271,7 +271,8 @@ export class RoomManager {
       return true;
     }
     let s = initialRoomState({ seed, difficulty: msg.difficulty });
-    // 先按 reducer 生成一次（若 msg.roomCode 省略，reducer 用种子生成；撞码就换种子重试）
+    // 先按 reducer 生成一次（若 msg.roomCode 省略，reducer 用种子生成；撞码就换种子重试）。
+    // 注意：reducer 优先取 msg.seed，所以重试必须把新种子同时写进消息与 ctx，否则 16 次生成同一个码。
     let res = reduceRoom(s, msg, { at: now, to: 'all', seed } as ReduceContext);
     if (!code) {
       let tries = 0;
@@ -280,7 +281,8 @@ export class RoomManager {
         if (c && !this.rooms.has(c)) { code = c; break; }
         const nextSeed = (seed + 0x9e3779b1 * (tries + 1)) >>> 0;
         s = initialRoomState({ seed: nextSeed, difficulty: msg.difficulty });
-        res = reduceRoom(s, msg, { at: now, to: 'all', seed: nextSeed });
+        const retryMsg: Extract<ClientMessage, { type: 'create' }> = { ...msg, seed: nextSeed };
+        res = reduceRoom(s, retryMsg, { at: now, to: 'all', seed: nextSeed });
         tries += 1;
       }
       if (!code) {
@@ -358,8 +360,17 @@ export class RoomManager {
       const candidate = this.rooms.get(conn.boundRoomCode);
       if (candidate && conn.boundRole === 'player') entry = candidate;
     }
+    if (!entry && msg.roomCode) {
+      // 客户端指明了房间：只在这个房间恢复（避免同令牌在多房间时被静默拉进错误的房间）
+      const target = this.rooms.get(msg.roomCode);
+      if (!target) {
+        this.sendError(conn, 'no_room', '房间不存在或已释放，无法恢复', msg.seq);
+        return true;
+      }
+      entry = target;
+    }
     if (!entry) {
-      // 新连接凭 token 找房间（遍历内存房间；房间数很小）
+      // 没带 roomCode（旧客户端）：凭 token 找房间（遍历内存房间；房间数很小）
       for (const r of this.rooms.values()) {
         if (playerByToken(r.state, msg.playerToken) !== null) { entry = r; break; }
       }
@@ -580,25 +591,27 @@ export class RoomManager {
 
   /** 连接断开时由适配层调用。返回断线后是否需要保持房间。 */
   handleClose(conn: ConnLike): void {
-    const cs = this.conns.get(conn);
     const code = conn.boundRoomCode;
-    this.conns.delete(conn);
-    if (!code) return;
+    if (!code) { this.conns.delete(conn); return; }
     const entry = this.rooms.get(code);
-    if (!entry) return;
+    if (!entry) { this.conns.delete(conn); return; }
+    // 注意：leaveSpectator / unbindConn 都要靠 this.conns.get(conn) 拿到 ConnState 去清
+    // entry.spectators 与 roomConns，所以必须在它们之后才删 conns —— 先删会让观战席永远占着。
     if (conn.boundRole === 'spectator') {
       this.leaveSpectator(conn, entry);
+      this.conns.delete(conn);
       return;
     }
-    if (conn.boundRole !== 'player' || conn.boundPlayerId === null) return;
+    if (conn.boundRole !== 'player' || conn.boundPlayerId === null) { this.conns.delete(conn); return; }
     const id = conn.boundPlayerId;
     const token = conn.boundToken;
-    if (!token) return;
+    if (!token) { this.conns.delete(conn); return; }
     // 已被新连接顶替（bindPlayer 已把 seat 换给新 conn）→ 不是真断线
     const cur = this.findPlayerConnRaw(entry, id);
-    if (cur && cur.conn !== conn) { this.unbindConn(conn); return; }
+    if (cur && cur.conn !== conn) { this.unbindConn(conn); this.conns.delete(conn); return; }
     // 解绑旧连接（保留座位）
     this.unbindConn(conn);
+    this.conns.delete(conn);
     // 开始席位保留计时
     if (entry.disconnectTimers[id] !== null) this.timers.clearTimeout(entry.disconnectTimers[id]);
     const act: RoomAction = { type: 'disconnect', playerToken: token };
@@ -614,7 +627,6 @@ export class RoomManager {
       for (const eff of res.effects) this.deliver(curEntry, eff);
       this.touch(curEntry);
     }, this.config.disconnectGraceMs);
-    void cs;
   }
 
   /* ── 时钟推进：空闲房间清理（测试可调 tick 而不是等真实定时器） ── */
@@ -664,8 +676,8 @@ export class RoomManager {
   }
 
   private bindPlayer(conn: ConnLike, entry: RoomEntry, id: 0 | 1, token: string, _seq: number): void {
-    // 如果该连接之前绑着别的房间：解绑
-    if (conn.boundRoomCode && conn.boundRoomCode !== entry.code) this.unbindConn(conn);
+    // 如果该连接之前绑着别的房间、或在本房间是观战身份：先解绑（清掉 spectators / roomConns 里的旧绑定）
+    if (conn.boundRoomCode && (conn.boundRoomCode !== entry.code || conn.boundRole === 'spectator')) this.unbindConn(conn);
     conn.boundRoomCode = entry.code;
     conn.boundRole = 'player';
     conn.boundPlayerId = id;

@@ -151,6 +151,8 @@ let panelEl: HTMLElement | null = null;
 let barEl: HTMLElement | null = null;
 let choiceEl: HTMLElement | null = null;
 let barNote = '';
+/** 重连次数用尽：连接已死，等待玩家点「重连」 */
+let connDead = false;
 
 /* ── 名字 / 身份持久化 ── */
 
@@ -404,8 +406,9 @@ function renderBar(): void {
     })).join('');
     nomHtml = `<span class="db-nom">自由球<select id="duel-nom" title="自由球申报：指定一颗彩球作为目标球">${opts}</select></span>`;
   }
-  const btns = spectating ? ''
-    : `${canConcede ? '<button id="db-concede" class="danger" type="button">认输</button>' : ''}<button id="db-leave" type="button">离开</button>`;
+  const reconnectBtn = connDead ? '<button id="db-reconnect" class="blue" type="button">重连</button>' : '';
+  const btns = spectating ? reconnectBtn
+    : `${canConcede ? '<button id="db-concede" class="danger" type="button">认输</button>' : ''}${reconnectBtn}<button id="db-leave" type="button">离开</button>`;
   barEl.innerHTML = `
     <span class="db-room">房间 ${esc(roomCode)}</span>
     ${side(0)}
@@ -417,6 +420,13 @@ function renderBar(): void {
   barEl.classList.add('show');
   byId('db-concede')?.addEventListener('click', () => openConcede());
   byId('db-leave')?.addEventListener('click', () => openLeave());
+  byId('db-reconnect')?.addEventListener('click', () => {
+    if (!net) return;
+    connDead = false;
+    barNote = '正在重连…';
+    renderBar();
+    net.connect();
+  });
   const nom = byId<HTMLSelectElement>('duel-nom');
   nom?.addEventListener('change', () => {
     const v = nom.value || null;
@@ -917,9 +927,9 @@ function wireHandlers(n: NetClient): void {
       return;
     }
     if (e.code !== 1000 && view !== 'home') {
-      // 重连次数用尽
+      // 重连次数用尽：锁输入，并在房间条上给出「重连」入口（否则界面停滞，只能刷新页面）
       if (!identity) resetToHome();
-      else { barNote = '连接已断开'; renderBar(); }
+      else { connDead = true; barNote = '连接已断开，请点「重连」'; renderBar(); }
     }
   });
   n.onConn('transport-error', (e) => {
@@ -931,6 +941,7 @@ function wireHandlers(n: NetClient): void {
   });
   n.onConn('resumed', () => {
     if (n !== net) return;
+    connDead = false;
     barNote = '';
     renderBar();
   });
@@ -1145,6 +1156,13 @@ function installHooks(): void {
     modeLabel(): string | undefined {
       return active ? (spectating ? '观战' : '好友房') : undefined;
     },
+    interceptKey(key: string): boolean {
+      if (!active) return false;
+      // 好友房对局中：本地会话命令键不生效（让玩家用房间条上的认输/离开、房间里的 Miss 选择等）
+      const k = key.length === 1 ? key.toLowerCase() : key;
+      return k === 'm' || k === 'g' || k === 'r' || k === 'h' || k === 'n' || k === 'k'
+        || k === 'b' || k === 'i' || k === 'Backspace';
+    },
   });
 }
 
@@ -1152,6 +1170,7 @@ function installHooks(): void {
 
 function isLocked(): boolean {
   if (!active) return false;
+  if (connDead) return true;
   if (view === 'spectating') return true;
   if (view !== 'playing') return true;
   if (choiceOpen || pendingMissFlag || pendingFoulPrompt || manualPrompt) return true;

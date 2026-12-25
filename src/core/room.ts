@@ -123,8 +123,11 @@ export interface RoomState {
   /** 服务端广播消息的最新 seq（权威状态版本） */
   seq: number;
   shotCount: number;
-  /** 最近一次被接受的 shot 消息的客户端 seq（重复/过期判定） */
+  /** 最近一次被接受的 shot 消息的客户端 seq（展示/兼容用） */
   lastShotSeq: number;
+  /** 每个座位最近一次被接受的 shot 客户端 seq（按玩家分别做重复/过期判定：
+      两名玩家的连接各自从 1 递增，若共用一个房间级值必然互相撞车） */
+  lastShotSeqByPlayer: [number, number];
   lastShot: LastShotRecord | null;
   missCounts: [number, number];
   pendingMiss: PendingMissState | null;
@@ -280,6 +283,7 @@ export function initialRoomState(opts?: { seed?: number; difficulty?: Difficulty
     seq: 0,
     shotCount: 0,
     lastShotSeq: 0,
+    lastShotSeqByPlayer: [0, 0],
     lastShot: null,
     missCounts: [0, 0],
     pendingMiss: null,
@@ -495,6 +499,7 @@ function freshGame(state: RoomState): { state: RoomState; breaker: PlayerIndex }
     balls,
     shotCount: 0,
     lastShotSeq: 0,
+    lastShotSeqByPlayer: [0, 0],
     lastShot: null,
     missCounts: [0, 0],
     pendingMiss: null,
@@ -608,6 +613,7 @@ function handleCreate(state: RoomState, msg: Extract<ClientMessage, { type: 'cre
     seq: state.seq,
     shotCount: 0,
     lastShotSeq: 0,
+    lastShotSeqByPlayer: [0, 0],
     lastShot: null,
     missCounts: [0, 0],
     pendingMiss: null,
@@ -720,7 +726,15 @@ function handleResume(state: RoomState, msg: Extract<ClientMessage, { type: 'res
   }
   const id = who.id;
   const cur = state.players[id] as RoomPlayer;
-  let s = state;
+  // 恢复连接：客户端重新连上后 sendSeq 可能从头计数（刷新页面 → 新 NetClient），
+  // 因此把这个座位的客户端 seq 下限归零，避免后续出杆被误判 stale_seq。
+  let s: RoomState = {
+    ...state,
+    lastShotSeqByPlayer: [
+      id === 0 ? 0 : state.lastShotSeqByPlayer[0],
+      id === 1 ? 0 : state.lastShotSeqByPlayer[1],
+    ],
+  };
   const effects: ServerMessage[] = [];
   if (!cur.connected) {
     const players: [RoomPlayer | null, RoomPlayer | null] = [state.players[0], state.players[1]];
@@ -892,8 +906,9 @@ function handleShot(state: RoomState, msg: Extract<ClientMessage, { type: 'shot'
   if (typeof msg.seq !== 'number' || !Number.isInteger(msg.seq) || msg.seq < 1) {
     return fail(state, ctx, 'stale_seq', '出杆 seq 必须是正整数', msg.seq);
   }
-  if (msg.seq === state.lastShotSeq) return fail(state, ctx, 'duplicate_seq', '重复的出杆 seq，已忽略', msg.seq);
-  if (msg.seq < state.lastShotSeq) return fail(state, ctx, 'stale_seq', '过期的出杆 seq', msg.seq);
+  const lastMine = state.lastShotSeqByPlayer[id] ?? 0;
+  if (msg.seq === lastMine) return fail(state, ctx, 'duplicate_seq', '重复的出杆 seq，已忽略', msg.seq);
+  if (msg.seq < lastMine) return fail(state, ctx, 'stale_seq', '过期的出杆 seq', msg.seq);
   if (state.frame.turn !== id) return fail(state, ctx, 'not_your_turn', '还没轮到你', msg.seq);
   if (state.pendingMiss) return fail(state, ctx, 'pending_miss', '等待 Miss 选择，暂不能出杆', msg.seq);
 
@@ -907,6 +922,7 @@ function handleShot(state: RoomState, msg: Extract<ClientMessage, { type: 'shot'
   // 手中球落位（AI 用 placement 随出杆一起传；玩家先用 placeCue 落位）
   let balls = cloneBalls(state.balls);
   let cuePlaced = state.cuePlaced;
+  let usedPlacement = false;
   if (state.frame.handInHand) {
     const cue = balls.find(b => b.id === 'cue');
     if (!cue) return fail(state, ctx, 'invalid_shot', '缺少母球', msg.seq);
@@ -919,6 +935,7 @@ function handleShot(state: RoomState, msg: Extract<ClientMessage, { type: 'shot'
       cue.z = p.z;
       cue.onTable = true;
       cuePlaced = true;
+      usedPlacement = true;
     } else if (!cuePlaced || cue.onTable === false) {
       return fail(state, ctx, 'cue_placement_required', '手中球请先在 D 区放下母球', msg.seq);
     }
@@ -994,6 +1011,10 @@ function handleShot(state: RoomState, msg: Extract<ClientMessage, { type: 'shot'
     balls: settled.balls,
     shotCount: shotIndex,
     lastShotSeq: msg.seq,
+    lastShotSeqByPlayer: [
+      offender === 0 ? msg.seq : state.lastShotSeqByPlayer[0],
+      offender === 1 ? msg.seq : state.lastShotSeqByPlayer[1],
+    ],
     lastShot: {
       shotSeq: msg.seq,
       index: shotIndex,
@@ -1045,7 +1066,7 @@ function handleShot(state: RoomState, msg: Extract<ClientMessage, { type: 'shot'
     balls: settled.balls.map(b => ({ id: b.id, x: b.x, z: b.z, onTable: b.onTable !== false })),
     pendingMiss: pendingMiss !== null,
     nomination: nomineeUsed,
-    placement: msg.placement ? { x: msg.placement.x, z: msg.placement.z } : null,
+    placement: usedPlacement && msg.placement ? { x: msg.placement.x, z: msg.placement.z } : null,
     difficulty: s.difficulty,
   });
 

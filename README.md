@@ -315,7 +315,7 @@ T12 实测（Apple M4 / Node 24，单次运行）：
 ## 自测
 
 ```bash
-npm test            # Vitest 单测：16 个文件 317 条，约 4 秒（Node 环境，不启动浏览器）
+npm test            # Vitest 单测：17 个文件 329 条，约 4 秒（Node 环境，不启动浏览器）
 npm run typecheck   # 严格 TS 校验
 ```
 
@@ -336,10 +336,11 @@ npm run typecheck   # 严格 TS 校验
 | `tests/session.test.ts` | 25 | 会话纯逻辑：摆位/快照/撤销、固定球型、`settleShot` 一杆结算（练习/热座/保留台面/Miss/手中球）、认输、真实物理端到端 |
 | `tests/ai.test.ts` | 21 | AI 四档：档位与标签、`chooseShot` 合法性与确定性、简单球型能进球、安全球、自由球与手中球、四档强度单调性 |
 | `tests/net-client.test.ts` | 16 | 好友房客户端网络层（mock WebSocket）：发送信封与排队、收信分发与类型过滤、断线指数退避 + `resume(token,lastSeq)`、seq 去重、错误处理 |
-| `tests/room.test.ts` | 36 | 房间 reducer 与协议：房间码/邀请链接校验、开局与确定性开球方、出杆权威结算与幂等、罚分/手中球/自由球申报/Miss 选择/三连判负、清彩与黑球重摆、认输/重赛/离场、断线/重连/快照、观战只读不泄露令牌、不可变性与重放 |
-| `tests/server.test.ts` | 20 | 真实 HTTP/WS 服务集成（Node 内置 WebSocket 客户端）：静态站点/健康检查/握手、创建/加入/满员/ready、出杆广播到 A/B/观战者、断线 resume、观战只读、认输/重赛/离开、垃圾 JSON/未知 type/超大消息/限流、空闲房间清理（注入时钟） |
+| `tests/room.test.ts` | 37 | 房间 reducer 与协议：房间码/邀请链接校验、开局与确定性开球方、出杆权威结算与幂等、罚分/手中球/自由球申报/Miss 选择/三连判负、清彩与黑球重摆、认输/重赛/离场、断线/重连/快照、观战只读不泄露令牌、不可变性与重放 |
+| `tests/server.test.ts` | 28 | 真实 HTTP/WS 服务集成（Node 内置 WebSocket 客户端）：静态站点/健康检查/握手、创建/加入/满员/ready、出杆广播到 A/B/观战者、断线 resume（可带 roomCode）、观战只读、认输/重赛/离开、垃圾 JSON/未知 type/超大消息/限流、空闲房间清理（注入时钟）；交叉审查回归：观战席释放、两名玩家各自 seq、恶意大 seq、create 撞码重试、同连接观战→玩家清理、心跳超时回收 |
 | `tests/ai-match.test.ts` | 13 | T13 人机对战纯逻辑：AI 座位判定、`aiPlanFromState` 透传 placement/nomination、AI 出杆经 `simulateShot`+`applyShotResult` 走通整回合、确定性、玩家回合不被抢、局终停止、四档合法杆 |
 | `tests/nomination.test.ts` | 6 | T13 自由球申报候选：红球阶段/清彩阶段可选球、不指定保留旧行为、`applyFreeBallNomination` 与提示文案 |
+| `tests/hud-esc.test.ts` | 3 | `hud.esc` HTML 转义（交叉审查 XSS 修复）：尖括号/引号/&、中文名原样、非字符串输入 |
 
 **未自动化（需人工或 headless 浏览器抽检）**：3D 画面与镜头手感、触屏真机手势、好友房双浏览器完整打完一局、单文件在 `file://` 下的构建产物冒烟。
 T12 用 headless Chrome（Metal ANGLE）补做过的检查见下面“性能基线与已知限制”。

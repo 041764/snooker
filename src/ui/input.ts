@@ -60,6 +60,7 @@ import {
   cueBall as cueBallOf,
   cycleMode,
   callManualMiss,
+  duelHooks,
   aiLocked,
 } from './session';
 import {
@@ -565,6 +566,9 @@ export function bindInput(stage: Stage, hooks: InputHooks = {}): { tick: (dtSec:
     if (helpShown() && e.key !== 'Escape') return; // 帮助开着时不响应其它键；Esc 要能关掉它
 
     if (inField) return;                           // 输入框 / 下拉框自己处理按键（Enter、方向键等）
+    // T11/T13：好友房激活时，本地会话命令键（M/G/R/H/N/K/B/I/Backspace…）交给房间接管，
+    // 不能让它们改写本地 frame/balls 而与服务端权威状态分叉。视角/瞄准键照常。
+    if (duelHooks.interceptKey && duelHooks.interceptKey(e.key)) { e.preventDefault(); return; }
     // T：2D 全台俯视图 ⇄ 3D（不改任何会话/瞄准状态；开着时仍然可以在 2D 里瞄准、出杆）
     if ((e.key === 't' || e.key === 'T') && !e.ctrlKey && !e.metaKey && !e.altKey) {
       e.preventDefault();

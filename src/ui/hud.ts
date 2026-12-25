@@ -8,6 +8,11 @@ import type { FoulRecord } from './session-pure';
 const byId = <T extends HTMLElement = HTMLElement>(id: string): T | null =>
   document.getElementById(id) as T | null;
 
+/** HTML 转义：玩家名 / 犯规原因可能来自远端（好友房对手可自选名字），拼进 innerHTML 前必须转义 */
+export const esc = (v: unknown): string => String(v).replace(/[&<>"']/g, ch => (
+  ch === '&' ? '&amp;' : ch === '<' ? '&lt;' : ch === '>' ? '&gt;' : ch === '"' ? '&quot;' : '&#39;'
+));
+
 /* ── 启动遮罩 ── */
 export function hideBoot(): void {
   const el = byId('boot');
@@ -197,12 +202,12 @@ export function showScorecard(frame: Frame, sub: string, fouls: readonly FoulRec
   if (subEl) subEl.textContent = sub || '';
   rows.innerHTML = frame.players.map((p, i) => (
     `<div class="row${frame.winner === i ? ' win' : ''}">`
-    + `<span class="name">${p.name}</span>`
+    + `<span class="name">${esc(p.name)}</span>`
     + `<span class="score">${p.score}</span>`
     + '</div>'
   )).join('') + (fouls.length
     ? `<div class="fouls">${fouls.slice(-8).map(x => (
-      `<div class="foul">${frame.players[x.by].name} · 罚 ${x.points} · ${x.reason}</div>`
+      `<div class="foul">${esc(frame.players[x.by].name)} · 罚 ${x.points} · ${esc(x.reason)}</div>`
     )).join('')}</div>`
     : '');
   card.classList.add('show');
@@ -245,7 +250,7 @@ export function renderScore(v: ScoreView): void {
   if (v.mode === 'match' || v.mode === 'ai') {
     body.innerHTML = f.players.map((p, i) => {
       const up = i === f.turn && !f.over;
-      return `<span class="${up ? 'up' : ''}">${p.name} <b>${p.score}</b>${up ? '  ▲' : ''}</span>`;
+      return `<span class="${up ? 'up' : ''}">${esc(p.name)} <b>${p.score}</b>${up ? '  ▲' : ''}</span>`;
     }).join('') + `<span>${v.tail}</span>` + v.stat;
     return;
   }
@@ -256,7 +261,7 @@ export function renderScore(v: ScoreView): void {
   body.innerHTML =
     `<span>单杆 <b>${f.players[0].break}</b></span>`
     + `<span class="best">最佳 <b>${v.best}</b></span>`
-    + `<span>${v.tail}</span>` + v.stat + flags.join('');
+    + `<span>${esc(v.tail)}</span>` + v.stat + flags.join('');
 }
 
 /** 初始静态 DOM 上挂记分卡/帮助/帮助按钮的关闭手势 */

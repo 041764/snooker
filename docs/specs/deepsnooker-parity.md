@@ -136,3 +136,26 @@
 
 **推荐顺序**：T1 → T2 → T3 →（T4 ∥ T6 ∥ T7）→（T5 ∥ T8 ∥ T9）→ T10 → T11 →（T12 → T13）。
 并发时每票独立 worktree，合回主干后由主 agent 跑全量 `npm test` + 集成验证，再放下一批。
+
+## 交叉审查记录（agent-sop-xreview，跨厂商三路）
+
+三路独立审查（干净上下文，只看 diff + Context）：`wb/deepseek-v4-pro`、`go/glm-5.3-flash`、`go/minimax-m3`
+（`go/qwen3.8-flash`、`go/kimi-k3`、`go/grok-4.7` 在工作区 403 禁用，依次替换）。
+
+| # | 文件:行 | 问题 | 触发条件 | 命中路数 | 处理 |
+|---|---|---|---|---|---|
+| 1 | `src/core/room.ts` handleShot（原 895-896） | 出杆幂等用房间级 `lastShotSeq` 对比客户端每连接独立 `sendSeq`；恶意大 seq 卡死房间 | 真实两位玩家各自 create/join/ready 后第一杆 seq 都为 3 → 第二人被 `duplicate_seq`/`stale_seq` 拒；发 `seq: 999999999` 后对手全被 `stale_seq` | 2 路（deepseek、minimax） | **已修**：改为 `lastShotSeqByPlayer[2]` 按座位分别判定；resume 时清零该座位下限；回归测试 `tests/room.test.ts`、`tests/server.test.ts` |
+| 2 | `src/ui/hud.ts` `renderScore` / `showScorecard` | 玩家名 / 犯规原因未转义拼进 innerHTML → 存储型 XSS | 对手名字设为 `<svg onload=alert(1)>`，对方结算/记分卡时执行脚本 | 2 路（glm、minimax；deepseek 亦报） | **已修**：新增 `esc()` 并用于两处；`miss-menu.ts` 同步转义；`tests/hud-esc.test.ts` |
+| 3 | `server/rooms.ts` `handleClose` | 先 `conns.delete(conn)` 再 `leaveSpectator`/`unbindConn`（二者靠 `conns.get` 拿 ConnState）→ `entry.spectators`/`roomConns` 泄漏；`state.spectators` 只增不减 | 8 个观战者先后断开 → 观战席仍占满，第 9 个被 `room_full` 拒 | 2 路（deepseek、minimax） | **已修**：清理之后再删 conns；回归测试观战席释放 |
+| 4 | `src/ui/input.ts` 好友房按键穿透 | `duelHooks.interceptKey` 从未被调用：轮到自己时 G/R/M/H/N/K/B/I/Backspace 走本地会话改写 frame/balls，与服务端分叉 | 好友房对局中按 R → 本地重开、按 M → 本地切模式、按 H → 本地挪母球 | 2 路（glm、minimax） | **已修**：`input.ts` 在 `inField` 之后调用 `duelHooks.interceptKey`；`duel.ts` 接管上述键 |
+| 5 | `src/ui/session.ts` 手动 Miss layout | `manualOffer.layout` 用出杆后 `plan.balls`，而 `applyManualMiss`/`isManualMissEligible` 要出杆前摆位 | 出杆后母球恰好贴目标球 → 误判「不符合判 Miss 条件」/反向误判 | 1 路（glm） | **已修**：改用 `state.game.snapshot.balls`（出杆前快照，`BallPosition[]`） |
+| 6 | `server/rooms.ts` `handleCreate` 撞码重试 | 重试改 `nextSeed` 但消息里仍带原 `msg.seed`（reducer 优先取它）→ 16 次同码 | 同一 seed 两次 create → 第二次 `room_exists 房间码生成失败` | 1 路（minimax） | **已修**：重试消息同时替换 `seed`；回归测试 |
+| 7 | `server/rooms.ts` `handleResume` | 凭 token 遍历所有房间取第一个匹配 | 同 token 在两个房间时 resume 落错房间 | 1 路（minimax） | **已修**：`ResumeMessage.roomCode?`（协议/客户端发送/服务端优先按它恢复，找不到回 `no_room`）；回归测试 |
+| 8 | `server/ws.ts` 心跳 | `lastSeenAt` 只写不读，ping 无超时 → 半开连接永不回收 | 客户端静默断网无 FIN → 对手一直等 | 1 路（deepseek） | **已修**：pingTimer 中超过 `2*hb+1000ms` 无入站帧则 `destroy()`；单测 |
+| 9 | `src/net/client.ts` resume error 分支 | 不调用 `flushQueue` → 断线期间入队消息永久滞留 | 断线时出杆入队，重连 resume 被拒后该杆永不发出 | 1 路（glm） | **已修**：error 分支 `flushQueue()`；更新测试 |
+| 10 | `src/ui/duel.ts` 重连耗尽 | 只设 barNote，无恢复入口，且 `isLocked` 未考虑连接死 | 服务端重启/断网超 12 次重连 → 界面停滞 | 1 路（glm） | **已修**：`connDead` 锁输入 + 房间条「重连」按钮（`net.connect()`） |
+| 11 | `server/rooms.ts` `bindPlayer` | 同连接先观战再以玩家 token resume，`boundRoomCode === entry.code` 跳过 unbind → `spectators` Set 残留 | 同一连接先 spectate 再 resume 为该房间玩家 | 1 路（glm） | **已修**：`boundRole === 'spectator'` 时也先 `unbindConn`；回归测试 |
+| 12 | `src/core/room.ts` shotResult 回显 placement | 服务端忽略 `shot.placement`（已 placeCue/非手中球）时仍原样回显，客户端按它重放 | 客户端在非手中球时随 shot 带 placement → 轨迹与权威球位不一致 | 1 路（glm） | **已修**：只在实际使用 placement 时回显（`usedPlacement`） |
+| — | `server/rooms.ts` 顶替连接误启断线计时 | minimax#9 | 顶替时 `bindPlayer` 已清旧连接 `boundRoomCode`，`handleClose` 提前返回，不启动计时 | 1 路 | **驳回**（源码核实不成立：`unbindConn` 已把旧连接 `boundRoomCode = null`） |
+
+修复后全量：`npm test` 17 文件 329 条全绿；`npm run typecheck` 通过；`npm run build` 通过（单文件 741 KB）；`npm run server` 双客户端 + 观战冒烟通过。

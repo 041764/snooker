@@ -5,6 +5,10 @@
 
 import { state, manualMissOffer, callManualMiss } from './session';
 
+const esc = (v: unknown): string => String(v).replace(/[&<>"']/g, ch => (
+  ch === '&' ? '&amp;' : ch === '<' ? '&lt;' : ch === '>' ? '&gt;' : ch === '"' ? '&quot;' : '&#39;'
+));
+
 export interface MissMenu {
   sync(): void;
 }
@@ -37,7 +41,7 @@ export function createMissMenu(): MissMenu {
     }
     const f = state.game.frame;
     const who = f.players[offer.offender]?.name || '对手';
-    el.innerHTML = `<button id="missbtn" type="button" title="判对手 Foul and a Miss（J）：未先碰到目标球可判">判 Miss <span class="mm-who">${who} 犯规${offer.reason ? ` · ${offer.reason}` : ''}</span> <kbd>J</kbd></button>`;
+    el.innerHTML = `<button id="missbtn" type="button" title="判对手 Foul and a Miss（J）：未先碰到目标球可判">判 Miss <span class="mm-who">${esc(who)} 犯规${offer.reason ? ` · ${esc(offer.reason)}` : ''}</span> <kbd>J</kbd></button>`;
     el.classList.add('show');
   };
 

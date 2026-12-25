@@ -443,19 +443,23 @@ describe('错误处理与工具函数', () => {
     net.destroy();
   });
 
-  test('resume 被拒（error 而非 snapshot）时不会卡在 resuming', () => {
+  test('resume 被拒（error 而非 snapshot）时不会卡在 resuming，且断线期间入队的消息会被放行（不永久滞留）', () => {
     const { net, sockets } = makeClient();
     net.connect();
     const s1 = sockets[0];
     s1.serverOpen();
     net.setIdentity('tok-A', 'ABC234');
     s1.serverClose(1006);
+    const seqQueued = net.send({ type: 'ping' });      // 断线期间入队
     vi.advanceTimersByTime(10);
     const s2 = sockets[1];
     s2.serverOpen();
     expect(net.connectionState).toBe('resuming');
     s2.serverSend(env(0, { type: 'error', code: 'bad_token', message: '玩家令牌无效' }));
     expect(net.connectionState).toBe('open');
+    // 队列已放行：入队的 ping 发出（seq 保持分配时的值）
+    const sent = s2.parsedSent();
+    expect(sent.some(m => m.type === 'ping' && m.seq === seqQueued)).toBe(true);
     net.destroy();
   });
 
