@@ -44,6 +44,14 @@ export function setNotice(msg: string): void {
   el.classList.toggle('show', !!msg);
 }
 
+/** 只在值变化时才写 DOM（每帧调用 5 次的读数与圆点；避免无谓的样式重算） */
+function setText(el: HTMLElement | null, text: string): void {
+  if (el && el.textContent !== text) el.textContent = text;
+}
+function setStyle(el: HTMLElement | null, prop: 'left' | 'top' | 'bottom' | 'height' | 'width', value: string): void {
+  if (el && el.style[prop] !== value) el.style[prop] = value;
+}
+
 /* ── 力量条：显示当前力度（不是后拉比例 —— 两者在低端差很多） ── */
 export function updatePowerBar(active: boolean, power: number, powerPreset: number): void {
   const fill = byId('powerfill');
@@ -53,16 +61,19 @@ export function updatePowerBar(active: boolean, power: number, powerPreset: numb
   const t = Math.min(1, Math.max(0, powerPreset)) * 100;
   if (tick) {
     // 桌面竖尺用 bottom；手机横条用 left（CSS 里各取其一）
-    tick.style.bottom = `${t}%`;
-    tick.style.left = `${t}%`;
+    setStyle(tick, 'bottom', `${t}%`);
+    setStyle(tick, 'left', `${t}%`);
   }
-  if (bar) bar.setAttribute('aria-valuenow', String(Math.round(t)));
+  if (bar) {
+    const now = String(Math.round(t));
+    if (bar.getAttribute('aria-valuenow') !== now) bar.setAttribute('aria-valuenow', now);
+  }
   if (!fill) return;
   const p = active ? Math.min(1, Math.max(0, power)) : 0;
   // 竖尺用 height、手机横条用 width（另一个在 CSS 里被覆盖为 auto）
-  fill.style.height = `${p * 100}%`;
-  fill.style.width = `${p * 100}%`;
-  if (pct) pct.textContent = active ? `${Math.round(p * 100)}%` : `预设 ${Math.round(powerPreset * 100)}%`;
+  setStyle(fill, 'height', `${p * 100}%`);
+  setStyle(fill, 'width', `${p * 100}%`);
+  setText(pct, active ? `${Math.round(p * 100)}%` : `预设 ${Math.round(powerPreset * 100)}%`);
 }
 
 /* ── 眼高标尺：0 = 台面，最高量到 600mm（超过就顶到头，数字仍给真值） ── */
@@ -75,37 +86,30 @@ export function updateGauge(height: number, maxHeight: number): void {
 
   const h = Math.min(maxHeight, Math.max(0, height));
   const t = Math.min(1, Math.max(0, h / GAUGE_MAX_MM));
-  fill.style.height = `${t * 100}%`;
-  head.style.bottom = `${t * 100}%`;
-  val.textContent = `${Math.round(h)}mm`;
+  setStyle(fill, 'height', `${t * 100}%`);
+  setStyle(head, 'bottom', `${t * 100}%`);
+  setText(val, `${Math.round(h)}mm`);
 }
 
 /** HUD：抬杆角度、眼高读数 */
 export function refreshHud(elevationDeg: number, heightMm: number, maxHeight: number): void {
-  const elevEl = byId('elevreadout');
-  if (elevEl) elevEl.textContent = `${Math.round(elevationDeg)}°`;
-  const heightEl = byId('heightreadout');
-  if (heightEl) heightEl.textContent = `${Math.round(heightMm)}mm`;
+  setText(byId('elevreadout'), `${Math.round(elevationDeg)}°`);
+  setText(byId('heightreadout'), `${Math.round(heightMm)}mm`);
   updateGauge(heightMm, maxHeight);
 }
 
 /** 目标球与厚薄、击球点读数：每帧刷（鼠标一动就会变） */
 export function refreshAimReadout(targetText: string, thicknessText: string, spinText: string): void {
-  const tEl = byId('targetreadout');
-  if (tEl) tEl.textContent = targetText;
-  const kEl = byId('thickreadout');
-  if (kEl) kEl.textContent = thicknessText;
-  const spinEl = byId('spinreadout');
-  if (spinEl) spinEl.textContent = spinText;
+  setText(byId('targetreadout'), targetText);
+  setText(byId('thickreadout'), thicknessText);
+  setText(byId('spinreadout'), spinText);
 }
 
 /** 把当前击球点同步到塞盘圆点 */
 export function paintSpinPad(spin: { x: number; y: number }): void {
   const dot = byId('spindot');
-  if (dot) {
-    dot.style.left = `${50 + spin.x * 50}%`;
-    dot.style.top = `${50 - spin.y * 50}%`;
-  }
+  setStyle(dot, 'left', `${50 + spin.x * 50}%`);
+  setStyle(dot, 'top', `${50 - spin.y * 50}%`);
 }
 
 /** 塞盘：拖动设置击球点，双击归零。onSpin 收到盘上的二维偏移（-1..1）。 */

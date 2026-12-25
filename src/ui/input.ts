@@ -724,11 +724,8 @@ export function bindInput(stage: Stage, hooks: InputHooks = {}): { tick: (dtSec:
   window.addEventListener('keyup', e => held.delete(e.code));
   window.addEventListener('blur', () => held.clear());
 
-  window.addEventListener('resize', () => {
-    camera.aspect = window.innerWidth / window.innerHeight;
-    camera.updateProjectionMatrix();
-    stage.renderer.setSize(window.innerWidth, window.innerHeight, false);
-  });
+  /* 注：窗口尺寸变化统一由 main.ts 的 doResize → resizeStage 处理（含 orientationchange 延迟重排）。
+     这里不再重复 setSize：原先两处都会调 renderer.setSize，resize 一次会触发两次 drawing buffer 重建。 */
 
   /** 出杆播放中冻结相机；平时每帧跟住母球（趴姿是相对母球算的） */
   const syncCamera = (): void => {

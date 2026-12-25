@@ -50,13 +50,23 @@ if (leftovers.length) {
 if (/type="importmap"/.test(html) || /cdn\.jsdelivr|unpkg\.com|esm\.sh/.test(html)) {
   throw new Error('单文件 HTML 仍含 importmap / CDN 引用');
 }
+// 内联 CSS 里也不能出现 url(http...) / @import
+if (/<style[\s\S]*?<\/style>/i.test(html) && /url\(\s*['"]?https?:|@import\s+(?:url\()?['"]?https?:/i.test(html)) {
+  throw new Error('单文件 HTML 的样式里仍引用外部 URL');
+}
+// 体积上限（spec 约定 ≤ 6MB；当前约 0.7MB，three.js 内联后远低于上限）
+const MAX_BYTES = 6 * 1024 * 1024;
 
 await mkdir(outDir, { recursive: true });
 await writeFile(outFile, html, 'utf8');
 await rm(tmpDir, { recursive: true, force: true });
 
 const { size } = await stat(outFile);
-console.log(`[build:single] ${path.relative(root, outFile)} · ${(size / 1024).toFixed(0)} KB`);
+if (size > MAX_BYTES) {
+  await rm(outFile, { force: true });
+  throw new Error(`单文件 HTML 超过上限：${(size / 1024 / 1024).toFixed(2)} MB > 6 MB`);
+}
+console.log(`[build:single] ${path.relative(root, outFile)} · ${size} bytes (${(size / 1024).toFixed(0)} KB) · 外链 0 · 上限 6MB`);
 
 async function replaceAsync(str, re, fn) {
   const parts = [];
