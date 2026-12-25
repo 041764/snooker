@@ -125,9 +125,14 @@
 - [x] **T11 Node 好友房 + 观战服务 + 客户端接入** — 验收：`npm test` 全绿；`npm run server` 后两个浏览器在同一房间打完一局并同步比分/球位；观战链接只读可看
       依赖：T10
       触及：`server/*`、`src/net/*`、`src/ui/*`、`tests/server.test.ts`
-- [ ] **T12 打磨、性能、文档与单文件交付** — 验收：`npm test` 全绿；`npm run build` 产出单文件 HTML ≤ 体积上限；`README.md` 更新安装/操作/联网说明
+- [ ] **T12 打磨、性能、文档与单文件交付** — 验收：`npm test` 全绿；`npm run build` 产出单文件 HTML ≤ 6MB；`README.md` 更新安装/操作/联网说明
       依赖：T4、T5、T8、T11
       触及：`vite.config.ts`、`scripts/*`、`README.md`、`src/*`
+- [ ] **T13 AI 接入界面 + 裁判补齐项接入界面 + 集成收尾** — 验收：`npm test` 全绿；浏览器里可选「人机对战」四档对手并打完一局；自由球申报菜单 / 手动 Miss / 推杆连击提示在界面可用；`npm run build` 仍产出单文件 HTML
+      依赖：T5、T7、T9、T11、T12
+      触及：`src/ui/*`、`src/main.ts`、`index.html`、`src/styles/*`、`tests/ui-*.test.ts`
+      说明：T7 的 freeBallNominee/贴球/推杆连击/手动 Miss 与 T9 的 AI 四档目前只在 `src/core` 有纯函数与测试，
+      尚未接入任何界面/房间流程；T12/T13 一起把这两块接上 UI，才算「四块体验都可玩」。
 
-**推荐顺序**：T1 → T2 → T3 →（T4 ∥ T6 ∥ T7）→（T5 ∥ T8 ∥ T9）→ T10 → T11 → T12。
+**推荐顺序**：T1 → T2 → T3 →（T4 ∥ T6 ∥ T7）→（T5 ∥ T8 ∥ T9）→ T10 → T11 →（T12 → T13）。
 并发时每票独立 worktree，合回主干后由主 agent 跑全量 `npm test` + 集成验证，再放下一批。
