@@ -1,24 +1,33 @@
-/* 06 · 场景装配 —— 迁移自 legacy/snooker.html 06 段（T3 保持 legacy 视觉水平）。
+/* 06 · 场景装配 —— T4 重写：3D 球房（hall.ts）+ 球台（table.ts）+ 灯光/阴影 + 球杆 + 辅助线 + 球。
    createStage(canvas) 建好 three.js 场景与 22 颗球/球杆/辅助线/高亮环；
-   其余导出函数每帧或状态变化时刷新球位、回放、球杆与相机。 */
+   其余导出函数每帧或状态变化时刷新球位、回放、球杆与相机（相机经 camera.ts 缓动）。 */
 
 import * as THREE from 'three';
 import {
   BALL_R,
-  CUSHION_SEGMENTS,
   HALF_L,
   HALF_W,
   POCKETS,
   T,
   initialLayout,
-  railInnerContour,
 } from '../core/table';
 import type { BallLayout } from '../core/table';
 import type { ShotResult } from '../core/physics';
 import { U, m } from './units';
-import { makeClothMaps, makeEnvTexture, makeWoodTexture } from './textures';
+import {
+  makeClothMaps,
+  makeEnvTexture,
+  makeLineTexture,
+  makeMapleTexture,
+} from './textures';
 import { CLAMP, CAM, currentPose, firstHit, rightOf, tipOffsetMm } from './rig';
+import { createCameraCtl } from './camera';
+import type { CameraCtl } from './camera';
+import { ROOM, buildHall } from './hall';
+import { BALL_GEOM, buildTable, makeBallMaterial, viewHexFor } from './table';
 import { shotDirection } from '../core/physics';
+
+const LAMP_BASE_INTENSITY = 34;
 
 /* ── 球杆：真实尺寸的四段式（皮头 / 先角 / 前节 / 后把），全长 1450mm ── */
 export const CUE = Object.freeze({
@@ -38,14 +47,17 @@ function buildCue(): any {
   const group = new THREE.Group();
   group.matrixAutoUpdate = false;      // 位置/朝向每帧由 poseCue 直接写
 
+  const maple = makeMapleTexture();
   const segment = (
     rStart: number, rEnd: number, len: number, y0: number, color: number, roughness: number, clearcoat: number,
+    map: any = null,
   ): any => {
-    const geo = new THREE.CylinderGeometry(m(rEnd), m(rStart), m(len), 24, 1, false);
+    const geo = new THREE.CylinderGeometry(m(rEnd), m(rStart), m(len), 28, 1, false);
     geo.translate(0, m(y0 + len / 2), 0);
     const mat = new THREE.MeshPhysicalMaterial({
       color, roughness, metalness: 0,
       clearcoat, clearcoatRoughness: 0.16, envMapIntensity: 0.9,
+      map,
     });
     const mesh = new THREE.Mesh(geo, mat);
     mesh.castShadow = true;
@@ -57,32 +69,61 @@ function buildCue(): any {
   group.add(segment(C.ferruleDia / 2, C.ferruleDia / 2, C.ferruleLen, C.tipLen, 0xf4ecd8, 0.28, 0.9));
   group.add(segment(
     C.tipDia / 2, C.shaftButtDia / 2, C.shaftLen,
-    C.tipLen + C.ferruleLen, 0xdcbe8a, 0.34, 0.85,
+    C.tipLen + C.ferruleLen, 0xf0dcb6, 0.32, 0.85, maple,
   ));
   group.add(segment(
     C.shaftButtDia / 2, C.buttDia / 2, C.buttLen,
-    C.tipLen + C.ferruleLen + C.shaftLen, 0x3b1d12, 0.32, 0.9,
+    C.tipLen + C.ferruleLen + C.shaftLen, 0x4a2418, 0.3, 0.9, maple,
+  ));
+  // 后把末端的乌木握把 + 一圈象牙色接箍（第一眼就能认出是斯诺克杆）
+  group.add(segment(
+    C.buttDia / 2 + 0.1, C.buttDia / 2 + 0.1, 150,
+    C.length - 170, 0x14100e, 0.34, 0.8,
+  ));
+  group.add(segment(
+    C.buttDia / 2 + 0.2, C.buttDia / 2 + 0.2, 14,
+    C.length - 188, 0xe9dfc4, 0.3, 0.85,
   ));
   return group;
 }
 
+/* ── 辅助线：带描边的管状线，亮芯 + 深色边，在亮/暗台呢上都读得出 ── */
+function makeLineMesh(rMm: number, color: number, tex: any): any {
+  const geo = new THREE.CylinderGeometry(m(rMm), m(rMm), 1, 8, 1, true);
+  const mat = new THREE.MeshBasicMaterial({
+    color, map: tex, transparent: true, opacity: 1, depthWrite: false,
+    polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3,
+  });
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.visible = false;
+  mesh.frustumCulled = false;
+  mesh.renderOrder = 6;
+  return mesh;
+}
+
 function buildAimLines(): any {
-  const geo = new THREE.CylinderGeometry(m(1.1), m(1.1), 1, 8, 1, true);
-  const mk = (color: number): any => {
-    const mesh = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color }));
-    mesh.visible = false;
-    mesh.frustumCulled = false;
-    return mesh;
-  };
-  // 幽灵球：母球撞上目标球时的球心位置，画一圈
+  const tex = makeLineTexture();
+  const axis = makeLineMesh(2.3, 0xfff0c0, tex);
+  const shot = makeLineMesh(2.3, 0x55f0b4, tex);
+  const depart = makeLineMesh(2.3, 0xffd24a, tex);
+  // 幽灵球：母球撞上目标球时的球心位置，画一圈（外加一层柔光底环）
   const ghost = new THREE.Mesh(
-    new THREE.TorusGeometry(m(BALL_R), m(1.4), 8, 40),
-    new THREE.MeshBasicMaterial({ color: 0xffd166, transparent: true, opacity: 0.85 }),
+    new THREE.TorusGeometry(m(BALL_R), m(2.0), 10, 48),
+    new THREE.MeshBasicMaterial({ color: 0xffdc7a, transparent: true, opacity: 0.95, depthWrite: false }),
   );
   ghost.rotation.x = -Math.PI / 2;
   ghost.visible = false;
   ghost.frustumCulled = false;
-  return { axis: mk(0xffe2a8), shot: mk(0x4be0a8), ghost, depart: mk(0xffd166) };
+  ghost.renderOrder = 7;
+  const ghostHalo = new THREE.Mesh(
+    new THREE.TorusGeometry(m(BALL_R + 4.5), m(3.6), 8, 48),
+    new THREE.MeshBasicMaterial({ color: 0x1a1206, transparent: true, opacity: 0.55, depthWrite: false }),
+  );
+  ghostHalo.rotation.x = -Math.PI / 2;
+  ghostHalo.visible = false;
+  ghostHalo.frustumCulled = false;
+  ghostHalo.renderOrder = 6;
+  return { axis, shot, ghost, ghostHalo, depart };
 }
 
 export interface Stage {
@@ -96,222 +137,48 @@ export interface Stage {
   targetRings: Map<string, any>;
   ringLegalMat: any;
   ringSelMat: any;
+  camCtl: CameraCtl;
+  lampSpots: any[];
+  lampFade: { shade: any; glow: any; cone: any; brass: any };
 }
 
 /** 建场景。WebGL 初始化失败时由 WebGLRenderer 抛错，调用方负责兜底提示。 */
 export function createStage(canvas: HTMLCanvasElement): Stage {
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.05;
+  renderer.toneMappingExposure = 1.02;
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  renderer.outputColorSpace = THREE.SRGBColorSpace;
 
   const camera = new THREE.PerspectiveCamera(CAM.fov, window.innerWidth / window.innerHeight, CAM.near, 60);
 
   const scene = new THREE.Scene();
-  scene.fog = new THREE.FogExp2(0x04060a, 0.055);
+  scene.background = new THREE.Color(0x0a0b0d);
+  scene.fog = new THREE.FogExp2(0x0b0c0e, 0.016);
 
-  /* ── 材质 ── */
-  const cloth = makeClothMaps();
-  cloth.normal.repeat.set(1 / 300, 1 / 300);
-  cloth.weave.repeat.set(1 / 26, 1 / 26);
+  /* ── 环境反射：暖色球房 + 两盏罩灯；给球面两枚清晰高光 ── */
+  const envTex = makeEnvTexture();
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  const envRT = pmrem.fromEquirectangular(envTex);
+  scene.environment = envRT.texture;
+  envTex.dispose();
+  pmrem.dispose();
 
-  const clothMat = new THREE.MeshStandardMaterial({
-    color: 0x0a5a3d,
-    map: cloth.weave,
-    normalMap: cloth.normal,
-    normalScale: new THREE.Vector2(0.5, 0.5),
-    roughness: 0.94,
-    metalness: 0,
-    envMapIntensity: 0.25,
-  });
+  /* ── 球房与球台 ── */
+  const hall = buildHall();
+  scene.add(hall.group);
 
-  const cushionMat = new THREE.MeshStandardMaterial({
-    color: 0x0a5c3f,
-    map: cloth.weave,
-    normalMap: cloth.normal,
-    normalScale: new THREE.Vector2(0.4, 0.4),
-    roughness: 0.96,
-    metalness: 0,
-    envMapIntensity: 0.2,
-  });
-
-  const woodTex = makeWoodTexture();
-  woodTex.repeat.set(2.2, 1.1);
-  const woodMat = new THREE.MeshPhysicalMaterial({
-    color: 0x6b3d1e,
-    map: woodTex,
-    roughness: 0.88,
-    metalness: 0,
-    clearcoat: 0,
-    envMapIntensity: 0.02,
-  });
-
-  const pocketMat = new THREE.MeshStandardMaterial({
-    color: 0x05070a, roughness: 0.98, metalness: 0, side: THREE.DoubleSide,
-  });
-  const rimMat = new THREE.MeshStandardMaterial({
-    color: 0x14161a, roughness: 0.55, metalness: 0.65, envMapIntensity: 0.8,
-  });
-
-  /* ── 台呢（带六个袋口洞的板） ── */
-  const bedShape = new THREE.Shape();
-  const px = HALF_L + T.clothPad, pz = HALF_W + T.clothPad;
-  bedShape.moveTo(m(-px), m(-pz));
-  bedShape.lineTo(m(px), m(-pz));
-  bedShape.lineTo(m(px), m(pz));
-  bedShape.lineTo(m(-px), m(pz));
-  bedShape.closePath();
-  for (const p of POCKETS) {
-    const hole = new THREE.Path();
-    hole.absarc(m(p.x), m(p.z), m(p.r), 0, Math.PI * 2, true);
-    bedShape.holes.push(hole);
-  }
-  const bedGeo = new THREE.ExtrudeGeometry(bedShape, {
-    depth: m(T.bedThickness), bevelEnabled: false, curveSegments: 28,
-  });
-  bedGeo.rotateX(Math.PI / 2);          // 形状的 y 变成世界的 z，挤出方向朝下
-  const bed = new THREE.Mesh(bedGeo, clothMat);
-  bed.receiveShadow = true;
-  scene.add(bed);
-
-  /* ── 库皮与木框 ── */
-  const edges = (a: { x: number; z: number }, b: { x: number; z: number }, n: { x: number; z: number }, depth: number) => {
-    const dx = b.x - a.x, dz = b.z - a.z;
-    const len = Math.hypot(dx, dz);
-    const t = { x: dx / len, z: dz / len };
-    return {
-      front0: { x: a.x, z: a.z },
-      front1: { x: b.x, z: b.z },
-      back0: { x: a.x + (t.x + n.x) * depth, z: a.z + (t.z + n.z) * depth },
-      back1: { x: b.x + (-t.x + n.x) * depth, z: b.z + (-t.z + n.z) * depth },
-    };
-  };
-
-  const extrudePolygon = (
-    points: { x: number; z: number }[], height: number, yBase: number, material: any, bevel?: number,
-  ): any => {
-    const shape = new THREE.Shape();
-    points.forEach((p, i) => (i === 0 ? shape.moveTo(m(p.x), m(p.z)) : shape.lineTo(m(p.x), m(p.z))));
-    shape.closePath();
-    const b = bevel || 0;
-    const geo = new THREE.ExtrudeGeometry(shape, {
-      depth: m(height),
-      bevelEnabled: b > 0,
-      bevelThickness: m(b),
-      bevelSize: m(b),
-      bevelSegments: 2,
-      curveSegments: 8,
-    });
-    geo.rotateX(Math.PI / 2);           // 挤出方向朝下
-    const mesh = new THREE.Mesh(geo, material);
-    mesh.position.y = m(yBase + height);
-    mesh.castShadow = true;
-    mesh.receiveShadow = true;
-    return mesh;
-  };
-
-  for (const seg of CUSHION_SEGMENTS) {
-    const e = edges(seg.a, seg.b, seg.n, T.cushionDepth);
-    scene.add(extrudePolygon([e.front0, e.front1, e.back1, e.back0], T.noseHeight, 0, cushionMat, 3.5));
-  }
-
-  /* ── 木框：一整圈，袋口处按弧线切边 ── */
-  {
-    const ox = HALF_L + T.cushionDepth + T.railWidth;
-    const oz = HALF_W + T.cushionDepth + T.railWidth;
-    const shape = new THREE.Shape();
-    shape.moveTo(m(-ox), m(-oz));
-    shape.lineTo(m(ox), m(-oz));
-    shape.lineTo(m(ox), m(oz));
-    shape.lineTo(m(-ox), m(oz));
-    shape.closePath();
-
-    const hole = new THREE.Path();
-    railInnerContour().forEach((p, i) => (i === 0 ? hole.moveTo(m(p.x), m(p.z)) : hole.lineTo(m(p.x), m(p.z))));
-    hole.closePath();
-    shape.holes.push(hole);
-
-    const geo = new THREE.ExtrudeGeometry(shape, {
-      depth: m(T.railHeight),
-      bevelEnabled: true,
-      bevelThickness: m(1.5), bevelSize: m(1.5), bevelSegments: 2, curveSegments: 4,
-    });
-    geo.rotateX(Math.PI / 2);
-    const ring = new THREE.Mesh(geo, woodMat);
-    ring.position.y = m(T.railHeight);
-    ring.castShadow = true;
-    ring.receiveShadow = true;
-    scene.add(ring);
-  }
-
-  /* ── 袋口：暗筒 + 一圈金属边 ── */
-  for (const p of POCKETS) {
-    const tube = new THREE.Mesh(
-      new THREE.CylinderGeometry(m(p.r), m(p.r * 0.82), m(76), 32, 1, true),
-      pocketMat,
-    );
-    tube.position.set(m(p.x), m(-38), m(p.z));
-    scene.add(tube);
-
-    const rim = new THREE.Mesh(new THREE.TorusGeometry(m(p.r * 0.97), m(3.4), 10, 40), rimMat);
-    rim.rotation.x = Math.PI / 2;
-    rim.position.set(m(p.x), m(-1.5), m(p.z));
-    scene.add(rim);
-
-    // 袋底：封住筒口，否则能透过袋口看到裙板
-    const bottom = new THREE.Mesh(new THREE.CircleGeometry(m(p.r * 0.82), 24), pocketMat);
-    bottom.rotation.x = -Math.PI / 2;
-    bottom.position.set(m(p.x), m(-75), m(p.z));
-    scene.add(bottom);
-  }
-
-  /* ── 裙板与桌腿 ── */
-  const frameX = HALF_L + T.cushionDepth + T.railWidth;
-  const frameZ = HALF_W + T.cushionDepth + T.railWidth;
-
-  const apronMat = new THREE.MeshStandardMaterial({
-    color: 0x1b0f08, map: woodTex, roughness: 0.72, metalness: 0, envMapIntensity: 0.04,
-  });
-  const apron = new THREE.Mesh(
-    new THREE.BoxGeometry(m(frameX * 2 - 30), m(T.apronDrop), m(frameZ * 2 - 30)),
-    apronMat,
-  );
-  apron.position.y = m(-T.bedThickness - T.apronDrop / 2);
-  apron.castShadow = true;
-  apron.receiveShadow = true;
-  scene.add(apron);
-
-  const legGeo = new THREE.BoxGeometry(m(150), m(T.legHeight), m(150));
-  for (const [lx, lz] of [[-1, -1], [-1, 1], [1, -1], [1, 1], [0, -1], [0, 1]]) {
-    const leg = new THREE.Mesh(legGeo, apronMat);
-    leg.position.set(m(lx * (frameX - 260)), m(-T.bedThickness - T.apronDrop - T.legHeight / 2 + 2), m(lz * (frameZ - 190)));
-    leg.castShadow = true;
-    scene.add(leg);
-  }
-
-  const floor = new THREE.Mesh(
-    new THREE.PlaneGeometry(40, 40),
-    new THREE.MeshStandardMaterial({ color: 0x090c10, roughness: 0.96, metalness: 0 }),
-  );
-  floor.rotation.x = -Math.PI / 2;
-  floor.position.y = m(-T.bedThickness - T.apronDrop - T.legHeight + 2);
-  floor.receiveShadow = true;
-  scene.add(floor);
+  const table = buildTable();
+  scene.add(table.group);
 
   /* ── 22 颗球 ── */
   const layout = initialLayout();
-  const ballGeo = new THREE.SphereGeometry(m(BALL_R), 40, 28);
+  const ballGeo = BALL_GEOM();
   const ballMeshes = new Map<string, any>();
   for (const b of layout) {
-    const mat = new THREE.MeshPhysicalMaterial({
-      color: b.hex,
-      roughness: 0.13,
-      metalness: 0,
-      clearcoat: 1,
-      clearcoatRoughness: 0.055,
-      envMapIntensity: 1.7,
-    });
+    const hex = viewHexFor(b);
+    const mat = makeBallMaterial(hex, b.id === 'black');
     const mesh = new THREE.Mesh(ballGeo, mat);
     mesh.position.set(m(b.x), m(BALL_R) + 0.0002, m(b.z));
     mesh.castShadow = true;
@@ -325,14 +192,14 @@ export function createStage(canvas: HTMLCanvasElement): Stage {
   cueGroup.visible = false;
   scene.add(cueGroup);
 
-  /* ── squirt 双线 ── */
+  /* ── 辅助线 ── */
   const aimLines = buildAimLines();
-  scene.add(aimLines.axis, aimLines.shot, aimLines.ghost, aimLines.depart);
+  scene.add(aimLines.axis, aimLines.shot, aimLines.depart, aimLines.ghostHalo, aimLines.ghost);
 
   /* ── 目标球高亮环：合法球描一圈细环，Tab 选中的那圈更亮 ── */
-  const ringGeo = new THREE.TorusGeometry(m(BALL_R + 7), m(1.1), 6, 40);
-  const ringLegalMat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.32 });
-  const ringSelMat = new THREE.MeshBasicMaterial({ color: 0xffd166, transparent: true, opacity: 0.95 });
+  const ringGeo = new THREE.TorusGeometry(m(BALL_R + 7), m(1.4), 6, 40);
+  const ringLegalMat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.36, depthWrite: false });
+  const ringSelMat = new THREE.MeshBasicMaterial({ color: 0xffd166, transparent: true, opacity: 0.96, depthWrite: false });
   const targetRings = new Map<string, any>();
   for (const b of layout) {
     const ring = new THREE.Mesh(ringGeo, ringLegalMat);
@@ -340,44 +207,36 @@ export function createStage(canvas: HTMLCanvasElement): Stage {
     ring.position.set(m(b.x), m(1.2), m(b.z));
     ring.visible = false;
     ring.frustumCulled = false;
+    ring.renderOrder = 5;
     scene.add(ring);
     targetRings.set(b.id, ring);
   }
 
-  /* ── 灯光 ── */
-  scene.add(new THREE.HemisphereLight(0x223547, 0x05080a, 0.16));
-
-  const fill = new THREE.DirectionalLight(0x9b7a5c, 0.2);
-  fill.position.set(m(-2200), m(2400), m(1500));
-  scene.add(fill);
-
+  /* ── 主灯：两盏吊灯聚光（投影）+ 球房自带的半球光/补光/壁灯 ── */
+  const lampSpots: any[] = [];
   for (const side of [-1, 1]) {
-    const spot = new THREE.SpotLight(0xfff2dd, 26, 0, 0.95, 0.7, 2);
-    spot.position.set(m(side * 1100), m(1700), 0);
+    const spot = new THREE.SpotLight(0xfff0d2, LAMP_BASE_INTENSITY, 0, 0.98, 0.8, 2);
+    spot.position.set(side * ROOM.lampX, ROOM.lampShadeBottom - 0.06, 0);   // ROOM 已是米
     spot.castShadow = true;
     spot.shadow.mapSize.set(2048, 2048);
-    spot.shadow.camera.near = 0.5;
-    spot.shadow.camera.far = 4.2;
-    spot.shadow.bias = -0.0008;
-    spot.shadow.normalBias = 0.012;
-    spot.shadow.radius = 3;
+    spot.shadow.camera.near = 0.3;
+    spot.shadow.camera.far = 4.4;
+    spot.shadow.bias = -0.0006;
+    spot.shadow.normalBias = 0.008;
+    spot.shadow.radius = 3.5;
     const target = new THREE.Object3D();
-    target.position.set(m(side * 1100), 0, 0);
+    target.position.set(side * ROOM.lampX, 0, 0);
     scene.add(target, spot);
     spot.target = target;
+    lampSpots.push(spot);
   }
 
-  /* ── 环境反射 ── */
-  const envTex = makeEnvTexture();
-  const pmrem = new THREE.PMREMGenerator(renderer);
-  const envRT = pmrem.fromEquirectangular(envTex);
-  scene.environment = envRT.texture;
-  envTex.dispose();
-  pmrem.dispose();
+  const camCtl = createCameraCtl(camera);
 
   return {
     scene, camera, renderer, canvas,
     ballMeshes, cueGroup, aimLines, targetRings, ringLegalMat, ringSelMat,
+    camCtl, lampSpots, lampFade: hall.fade,
   };
 }
 
@@ -482,11 +341,26 @@ export function updateCue(
   if (on && cueBall) poseCue(stage.cueGroup, cueBall, yaw, pullMm, elevationDeg, spin, tipLimit);
 }
 
-/** 相机：把当前机位（毫米）换成米，直接把相机放到位。 */
-export function placeCamera(stage: { camera: any }, cue: { x: number; z: number } | null | undefined): void {
+/* ── 相机：把当前机位（毫米）交给缓动控制器。离散切机位（间隔多久才算）由 camera.ts 按
+   目标跳变距离 + 是否连续交互来判断；出杆冻结由调用方控制是否 tick。 ── */
+export function placeCamera(stage: { camera: any; camCtl?: CameraCtl }, cue: { x: number; z: number } | null | undefined): void {
   const pose = currentPose(cue);
-  stage.camera.position.set(m(pose.eye.x), m(pose.eye.y), m(pose.eye.z));
-  stage.camera.lookAt(m(pose.target.x), m(pose.target.y), m(pose.target.z));
+  if (!stage.camCtl) {
+    stage.camera.position.set(m(pose.eye.x), m(pose.eye.y), m(pose.eye.z));
+    stage.camera.lookAt(m(pose.target.x), m(pose.target.y), m(pose.target.z));
+    return;
+  }
+  stage.camCtl.setGoal(pose);
+}
+
+/** 每帧推进相机缓动（出杆中 / 回放中由调用方跳过，保持冻结）。 */
+export function tickCamera(stage: Stage, dtSec: number): void {
+  stage.camCtl.tick(dtSec);
+}
+
+/** 出杆瞬间冻结前调用：未完成的机位过渡一步到位，避免冻结在半途。 */
+export function finishCamera(stage: Stage): void {
+  stage.camCtl.finish();
 }
 
 /* ── 慢镜回放的轨道相机（P 键） ── */
@@ -518,6 +392,7 @@ function placeLine(mesh: any, from: { x: number; y: number; z: number }, to: { x
   _lineDir.set(dx / len, dy / len, dz / len);
   mesh.quaternion.setFromUnitVectors(_lineUp, _lineDir);
   mesh.position.set((from.x + to.x) / 2, (from.y + to.y) / 2, (from.z + to.z) / 2);
+  // 管状线沿长度拉伸；贴图 u 绕圆周（亮芯 + 深色描边），v 沿长度走
   mesh.scale.set(1, len, 1);
 }
 
@@ -537,6 +412,7 @@ export function updateAimLines(
   lines.shot.visible = show;
   if (!show || !cueBall) {
     lines.ghost.visible = false;
+    lines.ghostHalo.visible = false;
     lines.depart.visible = false;
     return;
   }
@@ -546,33 +422,41 @@ export function updateAimLines(
   const hitAim = firstHit(cueBall, f, balls);
   const hitShot = firstHit(cueBall, dir, balls);
 
-  // 两条线起点都在母球中心，高度错开 0.3mm 避开 z-fighting
-  const ya = m(BALL_R + 0.9);
-  const ys = m(BALL_R + 0.6);
+  // 两条线起点都在母球中心，高度错开 1mm 避开 z-fighting
+  const ya = m(BALL_R + 1.1);
+  const ys = m(BALL_R + 0.7);
   const ax = m(cueBall.x), az = m(cueBall.z);
+  const r0 = m(BALL_R);                 // 线从母球表面起画，不穿球心（俯视下更像一条台面标线）
 
-  placeLine(lines.axis, { x: ax, y: ya, z: az },
-    { x: ax + m(f.x * hitAim.dist), y: ya, z: az + m(f.z * hitAim.dist) });
-  placeLine(lines.shot, { x: ax, y: ys, z: az },
-    { x: ax + m(dir.x * hitShot.dist), y: ys, z: az + m(dir.z * hitShot.dist) });
+  placeLine(lines.axis, { x: ax + m(f.x * BALL_R), y: ya, z: az + m(f.z * BALL_R) },
+    { x: ax + m(f.x * Math.max(hitAim.dist, BALL_R + 1)), y: ya, z: az + m(f.z * Math.max(hitAim.dist, BALL_R + 1)) });
+  // shot 线与 axis 线重合时只留亮一点的那条（避免两根管叠出双描边）
+  lines.shot.visible = Math.hypot(dir.x - f.x, dir.z - f.z) > 0.004;
+  if (lines.shot.visible) {
+    placeLine(lines.shot, { x: ax + m(dir.x * r0), y: ys, z: az + m(dir.z * r0) },
+      { x: ax + m(dir.x * Math.max(hitShot.dist, BALL_R + 1)), y: ys, z: az + m(dir.z * Math.max(hitShot.dist, BALL_R + 1)) });
+  }
 
   // 幽灵球（等级 2）：接触时的母球位置 + 目标球出射方向
   const obj = hitShot.ballId ? balls.find(b => b.id === hitShot.ballId) : null;
   if (level >= 2 && obj) {
     const gx = cueBall.x + dir.x * hitShot.dist;
     const gz = cueBall.z + dir.z * hitShot.dist;
-    lines.ghost.position.set(m(gx), m(BALL_R + 0.4), m(gz));
+    lines.ghost.position.set(m(gx), m(BALL_R + 0.5), m(gz));
     lines.ghost.visible = true;
+    lines.ghostHalo.position.set(m(gx), m(BALL_R + 0.49), m(gz));
+    lines.ghostHalo.visible = true;
 
     const dx = obj.x - gx, dz = obj.z - gz;
     const len = Math.hypot(dx, dz) || 1;
     const DEP = 320;                                    // mm
     placeLine(lines.depart,
-      { x: m(obj.x), y: m(BALL_R + 0.4), z: m(obj.z) },
-      { x: m(obj.x + (dx / len) * DEP), y: m(BALL_R + 0.4), z: m(obj.z + (dz / len) * DEP) });
+      { x: m(obj.x), y: m(BALL_R + 0.45), z: m(obj.z) },
+      { x: m(obj.x + (dx / len) * DEP), y: m(BALL_R + 0.45), z: m(obj.z + (dz / len) * DEP) });
     lines.depart.visible = true;
   } else {
     lines.ghost.visible = false;
+    lines.ghostHalo.visible = false;
     lines.depart.visible = false;
   }
 }
@@ -602,8 +486,37 @@ export function resizeStage(stage: Stage, width: number, height: number): void {
 }
 
 export function renderStage(stage: Stage): void {
+  // 高机位（全台俯视 / 用户拉高环绕）时藏起吊灯灯罩、灯口与光锥（它们在相机与台面之间）
+  // 用 material.visible 只关掉这几个材质，不把 include 共享材质的网格藏错
+  const camY = stage.camera.position.y;
+  const t = CLAMP((camY - 1.78) / 0.22, 0, 1);
+  stage.lampFade.shade.opacity = 1 - t;
+  stage.lampFade.glow.opacity = 1 - t;
+  stage.lampFade.cone.opacity = 0.62 * (1 - t);
+  stage.lampFade.brass.opacity = 1 - t;
+  stage.lampFade.shade.visible = t < 0.99;
+  stage.lampFade.glow.visible = t < 0.99;
+  stage.lampFade.cone.visible = t < 0.99;
+  stage.lampFade.brass.visible = t < 0.99;
+  // 俯视时单盏聚光灯已够亮，把两盏各降一半，台面不再过曝
+  const gain = 1 - 0.5 * t;
+  for (const sp of stage.lampSpots) sp.intensity = LAMP_BASE_INTENSITY * gain;
   stage.renderer.render(stage.scene, stage.camera);
+}
+
+/** 当前帧的渲染统计（draw calls / 三角面），用于性能基线记录。 */
+export function frameStats(stage: Stage): { calls: number; triangles: number; geometries: number; textures: number } {
+  const info = stage.renderer.info;
+  return {
+    calls: info.render.calls,
+    triangles: info.render.triangles,
+    geometries: info.memory.geometries,
+    textures: info.memory.textures,
+  };
 }
 
 /** 毫米 → 米 */
 export const MM_TO_M = U;
+
+/* 一些导出保留给后续 ticket 使用（光照/材质引用） */
+export { HALF_L, HALF_W, POCKETS, T, makeClothMaps };

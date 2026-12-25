@@ -6,9 +6,12 @@ import './styles/hud.css';
 import { aim, charge, PULL } from './view/rig';
 import {
   createStage,
+  finishCamera,
+  frameStats,
   placeCamera,
   renderStage,
   resizeStage,
+  tickCamera,
   updateAimLines,
   updateCue,
   updateTargetRings,
@@ -108,6 +111,7 @@ function boot(): void {
 
   let firstFrame = true;
   let prevT = performance.now();
+  let wasPlaying = false;
   stage.renderer.setAnimationLoop(() => {
     const now = performance.now();
     const dtMs = Math.min(80, now - prevT);    // 切后台回来时别把整杆一瞬间喷完
@@ -116,8 +120,16 @@ function boot(): void {
 
     input.tick(dtMs / 1000);
     tickPlayback(dtMs);
+    const replaying = play.replay;
     tickReplayCamera(dtMs);
-    input.syncCamera();
+
+    // 出杆瞬间冻结相机（T4：还没走完的机位过渡先一步到位，不能冻在半途）；回放走轨道机，不缓动
+    if (play.active && !wasPlaying) finishCamera(stage);
+    wasPlaying = play.active;
+    if (!play.active && !replaying) {
+      input.syncCamera();
+      tickCamera(stage, dtMs / 1000);
+    }
 
     const aiming = !play.active && !play.replay;
     const cue = cueBall();
@@ -139,6 +151,8 @@ function boot(): void {
     if (firstFrame) {
       firstFrame = false;
       hideBoot();
+      // 调试/验收用：在控制台读 window.__snooker 可看一帧的渲染统计（不参与逻辑）
+      (window as any).__snooker = { stage, frameStats: () => frameStats(stage) };
     }
   });
 }

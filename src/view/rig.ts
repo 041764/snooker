@@ -18,6 +18,9 @@ export const CAM = Object.freeze({
   eyeMinHeight: 45,      // 眼高下限：能压到几乎贴着台呢
   eyeMaxHeight: 1100,
   near: 0.02,            // 米；拉近时杆会从身边掠过，近平面要给小
+  orbitMax: 5600,        // 环绕最远：留在球房天花板以内（T4）
+  pitchMin: 0.04,
+  pitchMax: 1.47,
 });
 
 export interface AimState {
@@ -76,13 +79,15 @@ export interface PresetDef {
   focusCue?: boolean;
 }
 
-/** 固定机位。1/5 是 follow，2/3/4 是 orbit。 */
+/** 固定机位。1/5 是 follow，2/3/4 是 orbit。
+    T4 调过 2/3/4 的高度与距离：俯视把整张台（含木框与袋口）都收入画面，
+    baulk 端与长边侧视压低一点，让球房墙面、两盏吊灯与桌腿进画。 */
 export const PRESETS: Readonly<Record<string, PresetDef>> = Object.freeze({
   '1': { label: '杆后跟随', mode: 'follow', pull: CAM.eyeBack, height: CAM.eyeHeight },
   // yaw 取 +π/2：俯视时 baulk 端在屏幕左侧，和看真球台一个方向
-  '2': { label: '全台俯视', mode: 'orbit', yaw: Math.PI / 2, pitch: 1.40, dist: 4400, target: { x: 0, y: 0, z: 0 }, focusCue: false },
-  '3': { label: 'baulk 端', mode: 'orbit', yaw: Math.PI, pitch: 0.13, dist: 3900, target: { x: 0, y: 40, z: 0 }, focusCue: false },
-  '4': { label: '长边侧视', mode: 'orbit', yaw: Math.PI / 2, pitch: 0.30, dist: 4200, target: { x: 0, y: 40, z: 0 }, focusCue: false },
+  '2': { label: '全台俯视', mode: 'orbit', yaw: Math.PI / 2, pitch: 1.50, dist: 3350, target: { x: 0, y: -120, z: 40 }, focusCue: false },
+  '3': { label: 'baulk 端', mode: 'orbit', yaw: Math.PI, pitch: 0.20, dist: 4100, target: { x: -160, y: 120, z: 0 }, focusCue: false },
+  '4': { label: '长边侧视', mode: 'orbit', yaw: Math.PI / 2, pitch: 0.27, dist: 4500, target: { x: 0, y: 60, z: 0 }, focusCue: false },
   '5': { label: '母球特写', mode: 'follow', pull: 300, height: 80 },
 });
 
@@ -129,6 +134,7 @@ export function toggleOrbitFocus(cue: { x: number; z: number } | null | undefine
     detachToOrbit(cue);
     return orbit.focusCue;
   }
+  view.preset = null;
   if (orbit.focusCue) {
     retargetOrbit({ x: 0, y: 0, z: 0 });
     orbit.focusCue = false;
@@ -262,12 +268,30 @@ export function overheadPose(o: { yaw: number; pitch: number; dist: number; targ
   };
 }
 
+/* 球房内壁（毫米）：环绕怎么拖、滚轮怎么放大，眼睛都不许穿出墙/天花板（T4 的球房是封闭的）。 */
+export const ROOM_BOUNDS = Object.freeze({
+  maxY: 3340,            // 天花 3.45m，留 10cm 余量
+  maxX: 7200,
+  maxZ: 6200,
+  minY: 60,
+});
+
+/** 把机位夹回球房内（只动眼睛，注视点不变）。纯函数。 */
+export function clampToRoom(pose: CameraPose): CameraPose {
+  const e = pose.eye;
+  const x = CLAMP(e.x, -ROOM_BOUNDS.maxX, ROOM_BOUNDS.maxX);
+  const y = CLAMP(e.y, ROOM_BOUNDS.minY, ROOM_BOUNDS.maxY);
+  const z = CLAMP(e.z, -ROOM_BOUNDS.maxZ, ROOM_BOUNDS.maxZ);
+  if (x === e.x && y === e.y && z === e.z) return pose;
+  return { eye: { x, y, z }, target: pose.target };
+}
+
 /** 当前机位（毫米）。 */
 export function currentPose(cue: { x: number; z: number } | null | undefined): CameraPose {
   const c = cue || { x: 0, z: 0 };
   if (view.mode === 'follow') return aimPose(aim.yaw, c, view.pull, view.height);
   const target = orbit.focusCue ? { x: c.x, y: BALL_R, z: c.z } : orbit.target;
-  return overheadPose({ yaw: orbit.yaw, pitch: orbit.pitch, dist: orbit.dist, target });
+  return clampToRoom(overheadPose({ yaw: orbit.yaw, pitch: orbit.pitch, dist: orbit.dist, target }));
 }
 
 /* ── 沿瞄准方向的第一碰：返回 { dist, ballId }（ballId=null 表示先碰库边）。纯函数。 ── */

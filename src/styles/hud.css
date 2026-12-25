@@ -215,3 +215,10 @@
   #tests .fail { color: #ff6b6b; }
   #tests .err { color: #ffb0b0; margin: 4px 0 0 46px; }
   #tests .back { display: inline-block; margin-top: 24px; color: #7d909d; font-size: 12px; }
+
+  /* T4 屏幕四周自然压暗（vignette）：只在 WebGL 画布之上、HUD 之下，不吃事件 */
+  body::after {
+    content: ''; position: fixed; inset: 0; pointer-events: none; z-index: 2;
+    background: radial-gradient(ellipse at 50% 46%, rgba(0,0,0,0) 52%, rgba(0,0,0,.34) 86%, rgba(0,0,0,.62) 100%);
+  }
+  #hud, #score, #hint, #gauge, #notice, #toast { z-index: 3; }
