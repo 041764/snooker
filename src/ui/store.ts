@@ -2,6 +2,7 @@
    力度预设 / 最佳单杆 / 保留台面 / 袋口宽容度 / 辅助线档位 / 音量。 */
 
 import { DIFFICULTY, DIFFICULTY_ORDER } from '../core/physics';
+import { AID_LEVELS, aidLabelFor, nextAidLevel } from '../core/preview';
 import type { Difficulty, DifficultyName } from '../core/physics';
 
 export const store = {
@@ -42,21 +43,19 @@ export function cycleDifficulty(): string {
 }
 
 /* ── 辅助线档位：0 无 / 1 出球线 / 2 +幽灵球 / 3 +放大镜 / 4 +走位预览 ──
-   T3 只接了前两档的画面，L 仍按 legacy 循环五档（放大镜与走位预览待 T6 接上）。 */
-export const AID_LEVELS = 5;
+   循环与文案在 core/preview.ts（纯函数、可测）；这里只负责读写 localStorage。 */
+export { AID_LEVELS };
 const savedAid = Number(store.get<number>('aidLevel', 1));
 export const aids: { level: number } = {
   level: Number.isInteger(savedAid) && savedAid >= 0 && savedAid < AID_LEVELS ? savedAid : 1,
 };
 
 export function toggleAidLine(): number {
-  aids.level = (aids.level + 1) % AID_LEVELS;
+  aids.level = nextAidLevel(aids.level);
   store.set('aidLevel', aids.level);
   return aids.level;
 }
 
 export function aidLabel(): string {
-  return [
-    '关闭', '出球线', '出球线 + 幽灵球', '出球线 + 幽灵球 + 接触点放大镜', '以上全部 + 走位预览',
-  ][aids.level] || '关闭';
+  return aidLabelFor(aids.level);
 }

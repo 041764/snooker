@@ -6,6 +6,8 @@ import { BALL_R, initialLayout } from '../core/table';
 import type { BallLayout } from '../core/table';
 import { simulateShot } from '../core/physics';
 import type { Shot, ShotResult } from '../core/physics';
+import { scoreShot, summarizeScores } from '../core/score';
+import type { ShotScore } from '../core/score';
 import { isOn, labelOf, newFrame, onLabel, touchingBallOn } from '../core/rules';
 import type { Frame, PlayerIndex } from '../core/rules';
 import { aim, CAM, charge, view } from '../view/rig';
@@ -23,6 +25,14 @@ import {
 } from './hud';
 import { spinLabel, targetReadout } from './aim';
 import {
+  gradeClass,
+  historySummaryText,
+  pushScoreHistory,
+  SCORE_HISTORY_MAX,
+  scoreLines,
+} from './scorecard-pure';
+import { hideShotScore, shotScoreShown, showShotScore } from './scorecard';
+import {
   askChoice,
   hideScorecard,
   renderScore,
@@ -33,6 +43,7 @@ import {
 import {
   DRILLS,
   applyDrill,
+  cloneBalls,
   concededState,
   isPractice,
   needsCuePlacement,
@@ -52,7 +63,12 @@ export const state = {
   game: newGameState({ best: Number(store.get<number>('bestBreak', 0)) || 0 }),
   placingCue: false,
   stats: { shots: 0, pottingShots: 0, shotTimes: [] as number[], readyAt: 0 },
+  /** 练习模式本次会话的评分历史（最近 SCORE_HISTORY_MAX 杆） */
+  scores: [] as ShotScore[],
 };
+
+/** 最近一次出杆的评分（2D 图与调试可读） */
+export const lastScore: { current: ShotScore | null } = { current: null };
 
 export interface PlayState {
   active: boolean;
@@ -82,6 +98,13 @@ export function placeAll(): void {
 export const cueBall = (): BallLayout | null => state.balls.find(b => b.id === 'cue') || null;
 
 /* ── 08 · 轨迹回放 ── */
+
+interface PendingScore {
+  layout: BallLayout[];
+  frame: Frame;
+  shot: Shot;
+}
+let pendingScore: PendingScore | null = null;
 
 /** 摆回 22 颗球。注意：**不要**清 play.last —— 练习每相都重开，清了就没法回放最近一杆。 */
 export function resetTable(): void {
@@ -114,6 +137,17 @@ export function startShot(shot: Shot): ShotResult | null {
   }
   snapshotPractice();
   aim.power = Math.min(1, Math.max(0, shot.power || 0));
+  // 出杆前摆位与 frame 给评分用（format: 纯快照，防止后续结算改到引用）
+  pendingScore = {
+    layout: cloneBalls(state.balls),
+    frame: {
+      ...state.game.frame,
+      players: [{ ...state.game.frame.players[0] }, { ...state.game.frame.players[1] }] as Frame['players'],
+      coloursOn: state.game.frame.coloursOn.slice(),
+      pendingRespot: state.game.frame.pendingRespot.slice(),
+    },
+    shot: { ...shot, spin: shot.spin ? { ...shot.spin } : undefined },
+  };
   const result = simulateShot(state.balls, shot, { difficulty: difficultyOf() });
   play.result = result;
   play.t = 0;
@@ -177,13 +211,26 @@ export function snapshotPractice(): void {
 export function undoPractice(): boolean {
   const ok = undoPracticePure(state.game, state.balls, play.active);
   if (!ok) return false;
+  // 这一杆作废：评分历史里也撤掉最后一条，并收起评分卡
+  if (state.scores.length) state.scores = state.scores.slice(0, -1);
+  lastScore.current = state.scores.length ? state.scores[state.scores.length - 1] : null;
+  hideShotScore();
   placeAll();
   refreshScore();
   return true;
 }
 
+/** 清空本次会话的评分历史（R 重开一局 / N 换球型时调用；练习失误重摆不清） */
+export function resetScoreHistory(): void {
+  state.scores = [];
+  lastScore.current = null;
+  hideShotScore();
+}
+
 export function restartGame(): void {
   resetTable();
+  pendingScore = null;
+  // 注意：不清评分历史、不隐藏评分卡 —— 练习失误后重摆台面也要能看到这一杆的评分（T6 验收）
   state.game.frame = newFrame();
   state.game.snapshot = null;
   state.game.fouls = [];
@@ -202,6 +249,8 @@ export function setMode(mode: Mode): Mode {
   state.game.keepTable = false;
   state.game.missCount = [0, 0];
   state.game.fouls = [];
+  state.scores = [];
+  lastScore.current = null;
   hideScorecard();
   restartGame();
   toast(mode === 'match' ? '热座对局：两人轮流' : '练习模式：追自己的单杆');
@@ -238,6 +287,7 @@ export function nextDrill(): { id: string; label: string } | null {
   g.placedInHand = false;
   state.placingCue = false;
   aim.targetId = null;
+  resetScoreHistory();
   placeAll();
   refreshScore();
   refreshNotice();
@@ -254,10 +304,46 @@ export function toggleKeepTable(): boolean | null {
   return state.game.keepTable;
 }
 
+/** 一杆结算后评分：用出杆前的摆位 + 出杆参数 + 物理结果 + 出杆前 frame（完整裁判判定）。 */
+function evaluateShot(res: ShotResult): ShotScore | null {
+  const p = pendingScore;
+  pendingScore = null;
+  if (!p) return null;
+  try {
+    return scoreShot({
+      layout: p.layout,
+      shot: p.shot,
+      result: res,
+      frame: p.frame,
+      sim: { difficulty: difficultyOf() },
+    });
+  } catch {
+    return null;
+  }
+}
+
 /** 回放结束后的结算：接上裁判，按模式分流。 */
 function onShotSettled(res: ShotResult): void {
   if (!res) return;
+  const score = evaluateShot(res);
   const plan: SettlePlan = settleShot(state.game, state.balls, res);
+
+  if (score) {
+    lastScore.current = score;
+    const lines = scoreLines(score);
+    const practice = isPractice(state.game) || plan.game.mode === 'practice';
+    if (practice) {
+      state.scores = pushScoreHistory(state.scores, score, SCORE_HISTORY_MAX);
+    }
+    const sum = summarizeScores(state.scores);
+    showShotScore({
+      grade: score.grade,
+      gradeClass: gradeClass(score.grade),
+      score: score.score,
+      lines,
+      history: practice ? historySummaryText(sum) : '',
+    });
+  }
 
   state.game = plan.game;
   state.balls = plan.balls;
@@ -470,3 +556,6 @@ export function statSummary(): { rate: number; avg: number; shots: number } {
 
 /* ── 供 input / main 查询的便捷函数 ── */
 export const legalTargets = (): BallLayout[] => state.balls.filter(b => b.onTable !== false && isOn(state.game.frame, b.id));
+
+/** 评分卡是否正显示（input 用来决定是否吞掉一次按键关闭） */
+export const scoreCardShown = (): boolean => shotScoreShown();

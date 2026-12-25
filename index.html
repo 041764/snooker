@@ -19,7 +19,7 @@
       </div>
     </div>
     <div id="hint">
-      <b>Tab</b> 选球 · <b>Q/E</b> 厚薄 · 左键后拉出杆 · 右键环绕 · 滚轮远近 · <b>L</b> 辅助线 · <b>M</b> 模式 ·
+      <b>Tab</b> 选球 · <b>Q/E</b> 厚薄 · 左键后拉出杆 · 右键环绕 · 滚轮远近 · <b>L</b> 辅助线 · <b>T</b> 2D 俯视 · <b>M</b> 模式 ·
       <a id="helpbtn" href="#">? 全部按键</a>
     </div>
     <div id="boot"><span>正在搭台</span><span class="err" id="boot-err"></span></div>
@@ -28,6 +28,30 @@
       <span id="scorebody"></span>
     </div>
     <div id="magframe"><span>接触点 ×6</span></div>
+    <button id="mapbtn" type="button" title="2D 全台俯视图（T）" aria-pressed="false">2D 俯视 <kbd>T</kbd></button>
+    <div id="map2d" aria-hidden="true">
+      <div class="mapcard">
+        <div class="maphead"><span class="mtitle">2D 全台俯视图</span><span class="msub" id="mapsub">WPBSA 12ft · 3569 × 1778 mm</span><button id="mapclose" type="button">回 3D <kbd>T</kbd></button></div>
+        <canvas id="mapcanvas"></canvas>
+        <div class="maplegend">
+          <span><i class="lg lg-aim"></i>杆指方向</span>
+          <span><i class="lg lg-shot"></i>出球方向</span>
+          <span><i class="lg lg-ghost"></i>幽灵球 / 出射方向</span>
+          <span><i class="lg lg-cue"></i>母球轨迹</span>
+          <span><i class="lg lg-obj"></i>目标球轨迹</span>
+          <span><i class="lg lg-pot"></i>进袋袋口</span>
+          <span><i class="lg lg-other"></i>其它被打动的球</span>
+        </div>
+      </div>
+    </div>
+    <div id="shotscore" aria-live="polite">
+      <div class="panel">
+        <button id="ss-close" type="button" title="关闭">×</button>
+        <div class="sshead"><span class="grade" id="ss-grade">S</span><span class="snum"><b id="ss-score">0.0</b><small>分</small></span><span class="sstitle">出杆评分</span></div>
+        <div id="ss-rows"></div>
+        <div class="sshist" id="ss-hist"></div>
+      </div>
+    </div>
     <div id="help">
       <div class="panel">
         <h2>按键与操作</h2>
@@ -60,6 +84,8 @@
         <h3>辅助与模式</h3>
         <dl>
           <dt>L</dt><dd>辅助线：无 → 出球线 → +幽灵球 → +接触点放大镜 → +走位预览</dd>
+          <dt>T</dt><dd>2D 全台俯视图（覆盖式卡片，看清摆位 / 瞄准方向 / 走位预览；再按回 3D，状态不丢）</dd>
+          <dt>出杆评分</dt><dd>每杆结算后显示评分与指标（瞄准误差 / 力度误差 / 落点偏差 / 进袋）；练习模式累计均分与最高分</dd>
           <dt>O</dt><dd>袋口宽容度：真实 / 标准 / 休闲</dd>
           <dt>H</dt><dd>手中球（在 D 区重新摆母球）</dd>
           <dt>M</dt><dd>练习 ⇄ 热座对局</dd>

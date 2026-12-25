@@ -17,8 +17,9 @@ import type { BallLayout } from '../core/table';
 import type { ShotResult } from '../core/physics';
 import { U, m } from './units';
 import { makeClothMaps, makeEnvTexture, makeWoodTexture } from './textures';
-import { CLAMP, CAM, currentPose, firstHit, rightOf, tipOffsetMm } from './rig';
-import { shotDirection } from '../core/physics';
+import { CLAMP, CAM, currentPose, rightOf, tipOffsetMm } from './rig';
+import { buildAimLines, MagnifierOverlay, PreviewOverlay } from './aids';
+import type { AidScene } from './aids';
 
 /* ── 球杆：真实尺寸的四段式（皮头 / 先角 / 前节 / 后把），全长 1450mm ── */
 export const CUE = Object.freeze({
@@ -66,25 +67,6 @@ function buildCue(): any {
   return group;
 }
 
-function buildAimLines(): any {
-  const geo = new THREE.CylinderGeometry(m(1.1), m(1.1), 1, 8, 1, true);
-  const mk = (color: number): any => {
-    const mesh = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color }));
-    mesh.visible = false;
-    mesh.frustumCulled = false;
-    return mesh;
-  };
-  // 幽灵球：母球撞上目标球时的球心位置，画一圈
-  const ghost = new THREE.Mesh(
-    new THREE.TorusGeometry(m(BALL_R), m(1.4), 8, 40),
-    new THREE.MeshBasicMaterial({ color: 0xffd166, transparent: true, opacity: 0.85 }),
-  );
-  ghost.rotation.x = -Math.PI / 2;
-  ghost.visible = false;
-  ghost.frustumCulled = false;
-  return { axis: mk(0xffe2a8), shot: mk(0x4be0a8), ghost, depart: mk(0xffd166) };
-}
-
 export interface Stage {
   scene: any;
   camera: any;
@@ -92,7 +74,7 @@ export interface Stage {
   canvas: HTMLCanvasElement;
   ballMeshes: Map<string, any>;
   cueGroup: any;
-  aimLines: any;
+  aids: AidScene;
   targetRings: Map<string, any>;
   ringLegalMat: any;
   ringSelMat: any;
@@ -325,9 +307,14 @@ export function createStage(canvas: HTMLCanvasElement): Stage {
   cueGroup.visible = false;
   scene.add(cueGroup);
 
-  /* ── squirt 双线 ── */
+  /* ── 辅助线 / 放大镜 / 走位预览（绘制细节在 aids.ts） ── */
   const aimLines = buildAimLines();
   scene.add(aimLines.axis, aimLines.shot, aimLines.ghost, aimLines.depart);
+  const aids: AidScene = {
+    aimLines,
+    magnifier: new MagnifierOverlay(),
+    preview: new PreviewOverlay(scene, layout.length),
+  };
 
   /* ── 目标球高亮环：合法球描一圈细环，Tab 选中的那圈更亮 ── */
   const ringGeo = new THREE.TorusGeometry(m(BALL_R + 7), m(1.1), 6, 40);
@@ -377,7 +364,7 @@ export function createStage(canvas: HTMLCanvasElement): Stage {
 
   return {
     scene, camera, renderer, canvas,
-    ballMeshes, cueGroup, aimLines, targetRings, ringLegalMat, ringSelMat,
+    ballMeshes, cueGroup, aids, targetRings, ringLegalMat, ringSelMat,
   };
 }
 
@@ -508,75 +495,6 @@ export function advanceReplayCamera(dtMs: number): void {
   replayCam.angle += dtMs * 0.00022;
 }
 
-/* ── 辅助线：从母球沿出球方向一直画到第一个碰到的球或库边 ── */
-const _lineUp = new THREE.Vector3(0, 1, 0);
-const _lineDir = new THREE.Vector3();
-
-function placeLine(mesh: any, from: { x: number; y: number; z: number }, to: { x: number; y: number; z: number }): void {
-  const dx = to.x - from.x, dy = to.y - from.y, dz = to.z - from.z;
-  const len = Math.hypot(dx, dy, dz) || 1;
-  _lineDir.set(dx / len, dy / len, dz / len);
-  mesh.quaternion.setFromUnitVectors(_lineUp, _lineDir);
-  mesh.position.set((from.x + to.x) / 2, (from.y + to.y) / 2, (from.z + to.z) / 2);
-  mesh.scale.set(1, len, 1);
-}
-
-export function updateAimLines(
-  stage: Stage,
-  aiming: boolean,                        // 是否在瞄准态（非出杆播放、有母球）
-  cueBall: { x: number; z: number } | null,
-  balls: readonly BallLayout[],
-  yaw: number,
-  spin: { x: number; y: number },
-  elevation: number,
-  level: number,
-): void {
-  const lines = stage.aimLines;
-  const show = level >= 1 && aiming && !!cueBall;
-  lines.axis.visible = show;
-  lines.shot.visible = show;
-  if (!show || !cueBall) {
-    lines.ghost.visible = false;
-    lines.depart.visible = false;
-    return;
-  }
-
-  const f = { x: Math.cos(yaw), z: Math.sin(yaw) };
-  const dir = shotDirection({ yaw, spin, elevation });
-  const hitAim = firstHit(cueBall, f, balls);
-  const hitShot = firstHit(cueBall, dir, balls);
-
-  // 两条线起点都在母球中心，高度错开 0.3mm 避开 z-fighting
-  const ya = m(BALL_R + 0.9);
-  const ys = m(BALL_R + 0.6);
-  const ax = m(cueBall.x), az = m(cueBall.z);
-
-  placeLine(lines.axis, { x: ax, y: ya, z: az },
-    { x: ax + m(f.x * hitAim.dist), y: ya, z: az + m(f.z * hitAim.dist) });
-  placeLine(lines.shot, { x: ax, y: ys, z: az },
-    { x: ax + m(dir.x * hitShot.dist), y: ys, z: az + m(dir.z * hitShot.dist) });
-
-  // 幽灵球（等级 2）：接触时的母球位置 + 目标球出射方向
-  const obj = hitShot.ballId ? balls.find(b => b.id === hitShot.ballId) : null;
-  if (level >= 2 && obj) {
-    const gx = cueBall.x + dir.x * hitShot.dist;
-    const gz = cueBall.z + dir.z * hitShot.dist;
-    lines.ghost.position.set(m(gx), m(BALL_R + 0.4), m(gz));
-    lines.ghost.visible = true;
-
-    const dx = obj.x - gx, dz = obj.z - gz;
-    const len = Math.hypot(dx, dz) || 1;
-    const DEP = 320;                                    // mm
-    placeLine(lines.depart,
-      { x: m(obj.x), y: m(BALL_R + 0.4), z: m(obj.z) },
-      { x: m(obj.x + (dx / len) * DEP), y: m(BALL_R + 0.4), z: m(obj.z + (dz / len) * DEP) });
-    lines.depart.visible = true;
-  } else {
-    lines.ghost.visible = false;
-    lines.depart.visible = false;
-  }
-}
-
 /** 目标球高亮：合法球描环，Tab 选中的更亮；非法球不描。 */
 export function updateTargetRings(
   stage: Stage,
@@ -603,6 +521,7 @@ export function resizeStage(stage: Stage, width: number, height: number): void {
 
 export function renderStage(stage: Stage): void {
   stage.renderer.render(stage.scene, stage.camera);
+  stage.aids.magnifier.render(stage.renderer, stage.scene);
 }
 
 /** 毫米 → 米 */

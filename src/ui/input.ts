@@ -49,6 +49,7 @@ import {
   refreshNotice,
   refreshScore,
   restartGame,
+  resetScoreHistory,
   setMode,
   startReplay,
   startShot,
@@ -111,8 +112,13 @@ export function toggleView(stage: Stage): void {
   placeCamera(stage, cueBallOf());
 }
 
+export interface InputHooks {
+  /** T 键 / 左下「2D 俯视」按钮：切换 2D 全台俯视图 */
+  toggleMap?: () => void;
+}
+
 /** 绑定输入。返回每帧要调用的 tick。 */
-export function bindInput(stage: Stage): { tick: (dtSec: number) => void; syncCamera: () => void } {
+export function bindInput(stage: Stage, hooks: InputHooks = {}): { tick: (dtSec: number) => void; syncCamera: () => void } {
   const canvas = stage.canvas;
   const camera = stage.camera;
   const drag = { btn: -1 };
@@ -320,7 +326,7 @@ export function bindInput(stage: Stage): { tick: (dtSec: number) => void; syncCa
   window.addEventListener('keydown', ensureAudio);
 
   window.addEventListener('keydown', e => {
-    // 记分卡 / 弹层开着时，任意键就是“继续”或忽略
+    // 局末记分卡 / 弹层开着时，任意键就是“继续”或忽略
     if (scorecardShown()) {
       e.preventDefault();
       hideScorecard();
@@ -328,6 +334,13 @@ export function bindInput(stage: Stage): { tick: (dtSec: number) => void; syncCa
     }
     if (promptShown()) return;                     // 弹层等鼠标点
     if (helpShown() && e.key !== 'Escape') return; // 帮助开着时不响应其它键；Esc 要能关掉它
+
+    // T：2D 全台俯视图 ⇄ 3D（不改任何会话/瞄准状态；开着时仍然可以在 2D 里瞄准、出杆）
+    if ((e.key === 't' || e.key === 'T') && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      e.preventDefault();
+      hooks.toggleMap?.();
+      return;
+    }
     if (e.key === ' ' || e.code === 'Space') {
       e.preventDefault();                  // 空格默认会滚页面
       if (!play.active) toggleView(stage);
@@ -465,7 +478,7 @@ export function bindInput(stage: Stage): { tick: (dtSec: number) => void; syncCa
       return;
     }
     if (e.key === 'r' || e.key === 'R') {
-      if (!play.active) { restartGame(); toast('重开一局'); }
+      if (!play.active) { resetScoreHistory(); restartGame(); toast('重开一局'); }
       return;
     }
     held.add(e.code);
