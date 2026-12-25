@@ -104,7 +104,7 @@
 - [x] **T4 视图重写：3D 球房、材质、灯光与镜头系统** — 验收：`npm run build && npm run preview` 手动检查杆后 / 全台俯视 / 绕台 / 预设机位；`npm test` 全绿；帧率基线记录
       依赖：T3
       触及：`src/view/*`、`src/styles/*`、`src/view/camera.ts`
-- [ ] **T5 触控与移动端 + UI 重排** — 验收：`npm test` 全绿；`npm run preview` 在 390×844 视口完成一次瞄准与出杆；桌面键鼠回归不破
+- [x] **T5 触控与移动端 + UI 重排** — 验收：`npm test` 全绿；`npm run preview` 在 390×844 视口完成一次瞄准与出杆；桌面键鼠回归不破
       依赖：T4
       触及：`src/ui/input.ts`、`src/ui/hud.ts`、`src/styles/*`
 - [x] **T6 辅助线、走位预览、2D 全台图与出杆评分** — 验收：`npm test -- tests/preview.test.ts tests/score.test.ts` 全绿；手动检查 2D/3D 切换、预览与评分面板
