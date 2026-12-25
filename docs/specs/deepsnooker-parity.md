@@ -110,7 +110,7 @@
 - [ ] **T6 辅助线、走位预览、2D 全台图与出杆评分** — 验收：`npm test -- tests/preview.test.ts tests/score.test.ts` 全绿；手动检查 2D/3D 切换、预览与评分面板
       依赖：T3
       触及：`src/core/preview.ts`、`src/core/score.ts`、`src/view/*`、`src/ui/*`、`tests/preview.test.ts`、`tests/score.test.ts`
-- [ ] **T7 裁判补齐四类规则 + 手动 Miss** — 验收：`npm test -- tests/rules-ext.test.ts` 全绿（自由球申报、贴球、推杆/连击、清彩完整、手动 Miss 各 ≥3 条）
+- [x] **T7 裁判补齐四类规则 + 手动 Miss** — 验收：`npm test -- tests/rules-ext.test.ts` 全绿（自由球申报、贴球、推杆/连击、清彩完整、手动 Miss 各 ≥3 条）
       依赖：T2
       触及：`src/core/rules.ts`、`src/core/physics.ts`、`tests/rules-ext.test.ts`
 - [ ] **T8 训练球形库 + 新手教程 + 手动摆球** — 验收：`npm test -- tests/drills.test.ts` 全绿；`npm run preview` 手动走完教程与摆球（选中、拖动、添加、删除、应用/取消）
