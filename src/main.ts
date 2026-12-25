@@ -9,15 +9,17 @@ import {
   placeCamera,
   renderStage,
   resizeStage,
-  updateAimLines,
   updateCue,
   updateTargetRings,
 } from './view/basic';
 import type { Stage } from './view/basic';
+import { updateAids } from './view/aids';
+import { aimGuide } from './core/preview';
 import { PHYS } from './core/physics';
 import { aids, store } from './ui/store';
 import { bindInput } from './ui/input';
 import { legalTargetIds, selectedTarget } from './ui/aim';
+import { createMap2DHost, drawMapFrame, hideShotScore } from './ui/scorecard';
 import {
   state as STATE,
   attachStage,
@@ -34,6 +36,7 @@ import {
   bindHudDismiss,
   bootError,
   hideBoot,
+  toast,
 } from './ui/hud';
 
 /* ── 自适应分辨率：目标 60fps，持续超标就降像素比，有余量再升回去 ── */
@@ -97,7 +100,26 @@ function boot(): void {
 
   placeAll();
   placeCamera(stage, cueBall());
-  const input = bindInput(stage);
+
+  /* 2D 全台俯视图：覆盖式卡片，切换不改任何会话/瞄准状态；3D 画面照常渲染保底。
+     T 键与左下角「2D 俯视」按钮调同一个 toggle。 */
+  let mapToggle: () => void = () => {};
+  const map = createMap2DHost(() => mapToggle());
+  const closeMap = document.getElementById('mapclose');
+  if (closeMap) closeMap.addEventListener('click', e => { e.preventDefault(); toggleMap(); });
+  const ssClose = document.getElementById('ss-close');
+  if (ssClose) ssClose.addEventListener('click', e => { e.preventDefault(); e.stopPropagation(); hideShotScore(); });
+  function toggleMap(): void {
+    const on = map.toggle();
+    if (on) {
+      // 2D 卡片打开时释放指针锁定，鼠标可以正常点「回 3D」或按 T
+      if (document.pointerLockElement) document.exitPointerLock?.();
+      toast('2D 全台俯视图（按 T 回 3D）');
+    }
+  }
+  mapToggle = toggleMap;
+
+  const input = bindInput(stage, { toggleMap });
   bindHudDismiss();
 
   refreshHud();
@@ -125,16 +147,41 @@ function boot(): void {
       stage, cue, aiming,
       aim.yaw, charge.active ? charge.pull : 0, aim.elevation, aim.spin, PHYS.tipLimit,
     );
-    updateAimLines(stage, aiming, cue, STATE.balls, aim.yaw, aim.spin, aim.elevation, aids.level);
-    updateTargetRings(
-      stage, STATE.balls,
-      legalTargetIds(STATE.game.frame, STATE.balls),
-      selectedTarget(STATE.game.frame, STATE.balls)?.id ?? null,
-    );
+    const powerNow = charge.active ? aim.power : aim.powerPreset;
+    updateAids(stage.aids, {
+      level: aids.level,
+      aiming,
+      now,
+      cue,
+      balls: STATE.balls,
+      shot: { yaw: aim.yaw, power: powerNow, elevation: aim.elevation, spin: { x: aim.spin.x, y: aim.spin.y } },
+      yaw: aim.yaw,
+      spin: aim.spin,
+      elevation: aim.elevation,
+    });
+    const legalIds = legalTargetIds(STATE.game.frame, STATE.balls);
+    const selId = selectedTarget(STATE.game.frame, STATE.balls)?.id ?? null;
+    updateTargetRings(stage, STATE.balls, legalIds, selId);
     refreshAimUI();
     refreshNotice();
 
     renderStage(stage);
+
+    // 2D 全台俯视图（显示时才画）：当前摆位、目标球、瞄准方向/辅助线、走位预览、已结算的评分
+    if (map.visible) {
+      const guide = aiming && cue && cue.onTable !== false
+        ? aimGuide(cue, aim.yaw, STATE.balls, { spin: aim.spin, elevation: aim.elevation })
+        : null;
+      drawMapFrame(map, {
+        balls: STATE.balls,
+        guide,
+        preview: aiming && stage.aids.preview.snapshot().visible ? stage.aids.preview.res : null,
+        legalIds,
+        selectedId: selId,
+        yaw: aim.yaw,
+        placingCue: STATE.placingCue,
+      });
+    }
 
     if (firstFrame) {
       firstFrame = false;

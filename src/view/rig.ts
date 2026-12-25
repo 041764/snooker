@@ -1,7 +1,7 @@
 /* 相机与出杆几何（纯函数 + 一份可变的相机/瞄准状态）—— 迁移自 legacy/snooker.html 07 段。
    机位位置全部按毫米计算（与物理层同源），不碰 THREE；视图层渲染前统一乘 m()。 */
 
-import { BALL_R, T } from '../core/table';
+import { BALL_R } from '../core/table';
 import type { BallLayout, Vec2 } from '../core/table';
 
 export const CLAMP = (v: number, lo: number, hi: number): number => Math.min(hi, Math.max(lo, v));
@@ -270,44 +270,8 @@ export function currentPose(cue: { x: number; z: number } | null | undefined): C
   return overheadPose({ yaw: orbit.yaw, pitch: orbit.pitch, dist: orbit.dist, target });
 }
 
-/* ── 沿瞄准方向的第一碰：返回 { dist, ballId }（ballId=null 表示先碰库边）。纯函数。 ── */
-export function firstHit(
-  cue: { x: number; z: number },
-  dir: { x: number; z: number },
-  balls: readonly BallLayout[],
-): { dist: number; ballId: string | null } {
-  let best = Infinity;
-  let ballId: string | null = null;
-  const reach = T.ballDiameter;
-  for (const b of balls) {
-    if (b.id === 'cue' || b.onTable === false) continue;
-    const ox = b.x - cue.x;
-    const oz = b.z - cue.z;
-    const along = ox * dir.x + oz * dir.z;
-    if (along <= 0) continue;
-    const perp2 = ox * ox + oz * oz - along * along;
-    if (perp2 > reach * reach) continue;
-    const t = along - Math.sqrt(reach * reach - perp2);
-    if (t > 0 && t < best) { best = t; ballId = b.id; }
-  }
-  const maxX = T.playLength / 2 - BALL_R;
-  const maxZ = T.playWidth / 2 - BALL_R;
-  let wall = Infinity;
-  if (Math.abs(dir.x) > 1e-9) {
-    const tx = ((dir.x > 0 ? maxX : -maxX) - cue.x) / dir.x;
-    if (tx > 0) wall = Math.min(wall, tx);
-  }
-  if (Math.abs(dir.z) > 1e-9) {
-    const tz = ((dir.z > 0 ? maxZ : -maxZ) - cue.z) / dir.z;
-    if (tz > 0) wall = Math.min(wall, tz);
-  }
-  if (wall < best) return { dist: Math.max(1, wall), ballId: null };
-  return { dist: Math.max(1, best), ballId };
-}
-
-export function firstHitDistance(cue: { x: number; z: number }, dir: { x: number; z: number }, balls: readonly BallLayout[]): number {
-  return firstHit(cue, dir, balls).dist;
-}
+/* firstHit / firstHitDistance 已迁到 core/preview.ts（纯函数、可测）；这里转出以兼容旧导入。 */
+export { firstHit, firstHitDistance } from '../core/preview';
 
 /** 当前后拉状态（按住左键时 active） */
 export const charge: { active: boolean; pull: number } = { active: false, pull: 0 };

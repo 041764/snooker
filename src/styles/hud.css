@@ -215,3 +215,107 @@
   #tests .fail { color: #ff6b6b; }
   #tests .err { color: #ffb0b0; margin: 4px 0 0 46px; }
   #tests .back { display: inline-block; margin-top: 24px; color: #7d909d; font-size: 12px; }
+
+  /* ═══ T6：2D 全台俯视图 / 出杆评分卡 / 地图按钮 ═══ */
+
+  /* 地图按钮：左下 HUD 的上方，避开右下放大镜与底部提示条 */
+  #mapbtn {
+    position: fixed; left: 18px; bottom: 164px; z-index: 4;
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 6px 11px; border-radius: 7px; cursor: pointer;
+    font: 500 12px ui-sans-serif, system-ui, -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
+    letter-spacing: .04em; color: #cfe6f5; background: rgba(16,24,32,.86);
+    border: 1px solid #2b3d4c; box-shadow: 0 6px 18px rgba(0,0,0,.45);
+    user-select: none;
+  }
+  #mapbtn:hover { background: #1a2836; color: #eaf2f9; }
+  #mapbtn.on { background: #1d3346; border-color: #3b7ba6; color: #bfe4ff; }
+  #mapbtn kbd {
+    font: 600 10.5px ui-monospace, Consolas, monospace; padding: 1px 5px; border-radius: 4px;
+    background: rgba(255,255,255,.08); border: 1px solid rgba(255,255,255,.14); color: #9fb4c4;
+  }
+
+  /* 2D 全台俯视图：覆盖式卡片（3D 画面照常保留在下面，状态不丢） */
+  #map2d {
+    position: fixed; inset: 0; z-index: 6; display: none;
+    place-content: center; background: rgba(4,6,10,.86); backdrop-filter: blur(6px);
+  }
+  /* 2D 图开着时让出右上角给评分卡：卡片下移并收窄，避免盖住台框右上角 */
+  body.map2d-on #shotscore { top: 8px; }
+  body.map2d-on #shotscore .panel { width: 236px; padding: 10px 13px 9px; }
+  #map2d.show { display: grid; }
+  #map2d .mapcard {
+    width: min(1100px, 94vw); max-height: 92vh;
+    display: flex; flex-direction: column; gap: 8px;
+    padding: 14px 16px 16px; border-radius: 14px;
+    background: #0c141b; border: 1px solid #24323f; box-shadow: 0 28px 70px rgba(0,0,0,.65);
+  }
+  #map2d .maphead { display: flex; align-items: baseline; gap: 12px; }
+  #map2d .mtitle { font-size: 13px; letter-spacing: .14em; color: #cfe6f5; font-weight: 600; }
+  #map2d .msub { flex: 1; font-size: 11px; letter-spacing: .04em; color: #5f7181; }
+  #mapclose {
+    padding: 5px 10px; border-radius: 6px; cursor: pointer; font-family: inherit; font-size: 11.5px;
+    color: #bfe4ff; background: #1d3346; border: 1px solid #2f5f80;
+  }
+  #mapclose:hover { background: #24425a; }
+  #mapclose kbd { font: 600 10px ui-monospace, Consolas, monospace; color: #8fc6ea; }
+  #mapcanvas {
+    display: block; width: 100%; height: auto; aspect-ratio: 3569 / 1778; max-height: 72vh;
+    border-radius: 8px; background: #0b1218; touch-action: none;
+  }
+  #map2d .maplegend {
+    display: flex; flex-wrap: wrap; gap: 6px 16px; font-size: 11px; letter-spacing: .03em; color: #7d8f9c;
+  }
+  #map2d .maplegend span { display: inline-flex; align-items: center; gap: 6px; }
+  #map2d .lg { display: inline-block; width: 16px; height: 3px; border-radius: 2px; }
+  #map2d .lg-aim { background: #ffe2a8; }
+  #map2d .lg-shot { background: #4be0a8; }
+  #map2d .lg-ghost { background: #ffd166; height: 7px; width: 7px; border-radius: 50%; }
+  #map2d .lg-cue { background: #7fd4ff; }
+  #map2d .lg-obj { background: #ffd166; }
+  #map2d .lg-pot { background: transparent; border: 2px solid #6bff9a; height: 9px; width: 9px; border-radius: 50%; }
+  #map2d .lg-other { background: rgba(159,180,196,.6); height: 2px; }
+
+  /* 出杆评分卡：右上角，出杆结算后出现，4.5 秒自动淡出，可点 × 关 */
+  #shotscore {
+    position: fixed; right: 18px; top: 64px; z-index: 7; pointer-events: none;
+    opacity: 0; transform: translateY(-6px); transition: opacity .2s ease, transform .2s ease;
+  }
+  #shotscore.show { opacity: 1; transform: none; pointer-events: auto; }
+  #shotscore .panel {
+    position: relative; width: 268px; padding: 14px 16px 12px; border-radius: 12px;
+    background: rgba(13,19,25,.94); border: 1px solid #26313c; box-shadow: 0 18px 46px rgba(0,0,0,.55);
+  }
+  #ss-close {
+    position: absolute; right: 8px; top: 8px; width: 22px; height: 22px; line-height: 1;
+    border-radius: 6px; cursor: pointer; font-size: 14px; color: #7d8f9c;
+    background: transparent; border: 1px solid transparent; font-family: inherit;
+  }
+  #ss-close:hover { color: #eaf2f9; background: #1a2530; border-color: #2b3743; }
+  #shotscore .sshead { display: flex; align-items: baseline; gap: 10px; margin-bottom: 8px; }
+  #shotscore .grade {
+    display: inline-grid; place-content: center; width: 38px; height: 38px; border-radius: 10px;
+    font-size: 22px; font-weight: 700; font-variant-numeric: tabular-nums;
+    background: #18232d; border: 1px solid #2b3d4c; color: #cfe6f5;
+  }
+  #shotscore .grade.g-s { color: #0b1218; background: linear-gradient(180deg, #9bf7c4, #4be0a8); border-color: #4be0a8; }
+  #shotscore .grade.g-a { color: #0b1218; background: linear-gradient(180deg, #ffe2a8, #ffd166); border-color: #ffd166; }
+  #shotscore .grade.g-b { color: #cfe6f5; background: #1d3346; border-color: #3b7ba6; }
+  #shotscore .grade.g-c { color: #c9d3db; background: #2a2622; border-color: #5a4a33; }
+  #shotscore .grade.g-d { color: #ff9b9b; background: #2e1d1d; border-color: #6b3232; }
+  #shotscore .snum b { font-size: 26px; color: #e6eef6; font-variant-numeric: tabular-nums; font-weight: 600; }
+  #shotscore .snum small { margin-left: 3px; font-size: 11px; color: #5f7181; }
+  #shotscore .sstitle { margin-left: auto; margin-right: 18px; font-size: 10.5px; letter-spacing: .14em; color: #5f7181; }
+  #shotscore .ssrow {
+    display: flex; align-items: baseline; gap: 10px; padding: 5px 0;
+    border-top: 1px solid #161e26; font-size: 12px; letter-spacing: .02em;
+  }
+  #shotscore .ssrow .k { width: 34px; color: #5f7181; flex: none; }
+  #shotscore .ssrow .v { flex: 1; color: #b6c6d4; font-variant-numeric: tabular-nums; }
+  #shotscore .ssrow.good .v { color: #7fe3b0; }
+  #shotscore .ssrow.ok .v { color: #ffe2a8; }
+  #shotscore .ssrow.bad .v { color: #ff9b9b; }
+  #shotscore .sshist {
+    margin-top: 6px; padding-top: 7px; border-top: 1px solid #161e26;
+    font-size: 11px; letter-spacing: .04em; color: #6f808d; font-variant-numeric: tabular-nums;
+  }
