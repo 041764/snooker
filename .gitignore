@@ -1,3 +1,7 @@
 .shot-*.png
 .diag.html
 .plans/
+node_modules/
+dist/
+.DS_Store
+.claude/
