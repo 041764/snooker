@@ -147,11 +147,15 @@ describe('会话纯逻辑：摆位 / 快照 / 撤销', () => {
 });
 
 describe('会话纯逻辑：固定球型', () => {
-  test('5 个球型依次应用后红球数与 frame 对应', () => {
+  test('legacy 5 个球型依次应用后红球数与 frame 对应', () => {
     const balls = ballsAtInitial();
-    // 开球 15 / 长台 3 / 贴库 2 / 解斯诺克 6 / 清彩 0
+    // 开球 15 / 长台 3 / 贴库 2 / 解斯诺克 6 / 清彩 0（T8：球形库扩到 0 号自由练习 + 完整清单，见 tests/drills.test.ts）
+    const ids = ['break', 'long', 'frozen', 'snooker', 'clear'];
     const redsExpected = [15, 3, 2, 6, 0];
-    DRILLS.forEach((d, i) => {
+    ids.forEach((id, k) => {
+      const i = DRILLS.findIndex(d => d.id === id);
+      const d = DRILLS[i];
+      if (i < 0) throw new Error(`缺少 legacy 球型 ${id}`);
       const f = applyDrill(balls, i);
       const onTableReds = balls.filter(b => b.kind === 'red' && b.onTable !== false).length;
       if (d.id === 'clear') {
@@ -159,14 +163,14 @@ describe('会话纯逻辑：固定球型', () => {
         if (onTableReds !== 0) throw new Error('清彩不应有红球');
       } else {
         if (onTableReds !== f.redsLeft) throw new Error(`${d.id}：台上红球数与 redsLeft 不一致`);
-        if (onTableReds !== redsExpected[i]) throw new Error(`${d.id}：红球数期望 ${redsExpected[i]}，实际 ${onTableReds}`);
+        if (onTableReds !== redsExpected[k]) throw new Error(`${d.id}：红球数期望 ${redsExpected[k]}，实际 ${onTableReds}`);
       }
     });
   });
 
   test('applyDrill 清彩球型保留六颗彩球与母球', () => {
     const balls = ballsAtInitial();
-    applyDrill(balls, 4);
+    applyDrill(balls, DRILLS.findIndex(d => d.id === 'clear'));
     for (const c of COLOUR_ORDER) {
       const b = balls.find(x => x.id === c);
       if (!b || b.onTable === false) throw new Error(`缺少 ${c}`);
@@ -176,7 +180,7 @@ describe('会话纯逻辑：固定球型', () => {
 
   test('贴库球型两颗红球贴库', () => {
     const balls = ballsAtInitial();
-    applyDrill(balls, 2);
+    applyDrill(balls, DRILLS.findIndex(d => d.id === 'frozen'));
     const r0 = balls.find(b => b.id === 'red-0')!;
     if (Math.abs(r0.z - (HALF_W - BALL_R)) > 1e-6) throw new Error('red-0 应贴顶库');
   });

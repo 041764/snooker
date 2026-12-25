@@ -206,6 +206,8 @@ export interface ScoreView {
   best: number;
   keepTable: boolean;
   drillLabel: string | null;
+  /** 顶部「球型」按钮上的文字（当前球形 / 自定义摆位名） */
+  drillButton: string;
   tail: string;
   stat: string;           // 已含 <span class="stat">…</span> 或空串
 }
@@ -213,7 +215,13 @@ export interface ScoreView {
 export function renderScore(v: ScoreView): void {
   const modeEl = byId('modelabel');
   const body = byId('scorebody');
+  const drillBtn = byId<HTMLButtonElement>('drillbtn');
   if (modeEl) modeEl.textContent = v.mode === 'match' ? '热座' : '练习';
+  // 球型按钮：练习模式常显（点它或按 B 打开球形面板）；热座隐藏
+  if (drillBtn) {
+    drillBtn.style.display = v.mode === 'match' ? 'none' : '';
+    drillBtn.innerHTML = `球型 · ${v.drillButton} <kbd>B</kbd>`;
+  }
   if (!body) return;
 
   const f = v.frame;

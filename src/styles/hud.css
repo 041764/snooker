@@ -319,3 +319,171 @@
     margin-top: 6px; padding-top: 7px; border-top: 1px solid #161e26;
     font-size: 11px; letter-spacing: .04em; color: #6f808d; font-variant-numeric: tabular-nums;
   }
+
+  /* ═══ T8：训练球形面板 / 新手教程 / 手动摆球编辑器 ═══ */
+
+  /* 顶部按钮组：球型面板 / 摆球编辑器（计分条右侧） */
+  #topbtns {
+    position: fixed; left: 50%; top: 14px; transform: translateX(-50%);
+    display: flex; gap: 8px; z-index: 4;
+  }
+  #topbtns button {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 6px 12px; border-radius: 7px; cursor: pointer;
+    font: 500 12px ui-sans-serif, system-ui, -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
+    letter-spacing: .04em; color: #cfe6f5; background: rgba(16,24,32,.86);
+    border: 1px solid #2b3d4c; box-shadow: 0 6px 18px rgba(0,0,0,.45);
+    user-select: none;
+  }
+  #topbtns button:hover { background: #1a2836; color: #eaf2f9; border-color: #3b5a74; }
+  #topbtns kbd {
+    font: 600 10.5px ui-monospace, Consolas, monospace; padding: 1px 5px; border-radius: 4px;
+    background: rgba(255,255,255,.08); border: 1px solid rgba(255,255,255,.14); color: #9fb4c4;
+  }
+  /* 教程卡片出现时把顶部按钮让到右侧，别和卡片叠在一起 */
+  body.tutorial-on #topbtns { left: auto; right: 18px; transform: none; top: 14px; }
+  body.tutorial-on #score { opacity: .55; }
+
+  /* 球形面板 */
+  #drillpanel {
+    position: fixed; inset: 0; z-index: 9; display: none; place-content: center;
+    background: rgba(4,6,10,.78); backdrop-filter: blur(4px);
+  }
+  #drillpanel.show { display: grid; }
+  #drillpanel .panel {
+    width: min(1040px, 94vw); max-height: 90vh; display: flex; flex-direction: column;
+    padding: 18px 20px 16px; border-radius: 14px;
+    background: #0c141b; border: 1px solid #24323f; box-shadow: 0 28px 70px rgba(0,0,0,.65);
+  }
+  #drillpanel .dphead { display: flex; align-items: baseline; gap: 12px; margin-bottom: 12px; }
+  #drillpanel h2 { margin: 0; font-size: 14px; letter-spacing: .14em; color: #cfe6f5; font-weight: 600; }
+  #drillpanel .dpsub { flex: 1; font-size: 11.5px; letter-spacing: .03em; color: #5f7181; }
+  #dp-close {
+    width: 26px; height: 26px; line-height: 1; border-radius: 6px; cursor: pointer;
+    font-size: 16px; color: #7d8f9c; background: transparent; border: 1px solid transparent; font-family: inherit;
+  }
+  #dp-close:hover { color: #eaf2f9; background: #1a2530; border-color: #2b3743; }
+  #dp-list {
+    display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 10px;
+    overflow: auto; padding: 2px 2px 6px;
+  }
+  .dpcard {
+    display: flex; align-items: stretch; gap: 10px; padding: 8px; text-align: left; cursor: pointer;
+    border-radius: 10px; background: #101a22; border: 1px solid #1f2c38; color: inherit; font-family: inherit;
+    transition: border-color .12s ease, background .12s ease;
+  }
+  .dpcard:hover { background: #14222e; border-color: #3b7ba6; }
+  .dpcard.on { border-color: #4be0a8; background: #12241f; }
+  .dpcard.dpspecial { border-color: #5c4a1f; background: #1d1910; }
+  .dpcard.dpspecial:hover { border-color: #ffd166; background: #26200f; }
+  .dpcard .dpthumb {
+    flex: none; width: 168px; height: 96px; border-radius: 6px; display: block;
+    background: #0b1218; border: 1px solid #18232d;
+  }
+  .dpcard .dpbody { display: flex; flex-direction: column; gap: 3px; min-width: 0; flex: 1; }
+  .dpcard .dpname { font-size: 13.5px; font-weight: 600; color: #e6eef6; letter-spacing: .03em; }
+  .dpcard .dpmeta { font-size: 10.5px; letter-spacing: .05em; color: #6f9ab8; }
+  .dpcard.dpspecial .dpmeta { color: #ffd166; }
+  .dpcard .dpdesc { font-size: 11.5px; line-height: 1.55; color: #7d8f9c; }
+  #drillpanel .dpfoot {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 10px;
+    padding-top: 10px; border-top: 1px solid #18232d;
+  }
+  #drillpanel .dpfoot button {
+    padding: 7px 12px; border-radius: 7px; cursor: pointer; font-family: inherit; font-size: 12px;
+    color: #bfe4ff; background: #1d3346; border: 1px solid #2f5f80;
+  }
+  #drillpanel .dpfoot button:hover { background: #24425a; }
+  #drillpanel .dpfoot button#dp-tutorial { color: #0b1218; background: linear-gradient(180deg, #ffe2a8, #ffd166); border-color: #ffd166; font-weight: 600; }
+  #drillpanel .dpfoot button kbd {
+    font: 600 10px ui-monospace, Consolas, monospace; margin-left: 4px; opacity: .8;
+  }
+  #drillpanel .dptip { margin-left: auto; font-size: 11px; color: #5f7181; }
+  #drillpanel .dptip kbd {
+    font: 600 10px ui-monospace, Consolas, monospace; padding: 1px 5px; border-radius: 4px;
+    background: rgba(255,255,255,.08); border: 1px solid rgba(255,255,255,.14); color: #9fb4c4;
+  }
+
+  /* 手动摆球编辑器 */
+  #editor {
+    position: fixed; inset: 0; z-index: 9; display: none; place-content: center;
+    background: rgba(4,6,10,.84); backdrop-filter: blur(5px);
+  }
+  #editor.show { display: grid; }
+  #editor .panel {
+    width: min(1120px, 96vw); max-height: 94vh; display: flex; flex-direction: column; gap: 8px;
+    padding: 14px 16px 12px; border-radius: 14px;
+    background: #0c141b; border: 1px solid #24323f; box-shadow: 0 28px 70px rgba(0,0,0,.65);
+  }
+  #editor .edhead { display: flex; align-items: baseline; gap: 12px; }
+  #editor h2 { margin: 0; font-size: 14px; letter-spacing: .14em; color: #cfe6f5; font-weight: 600; }
+  #editor .edsub { flex: 1; font-size: 11px; letter-spacing: .03em; color: #5f7181; }
+  #ed-cancel-x {
+    width: 26px; height: 26px; line-height: 1; border-radius: 6px; cursor: pointer;
+    font-size: 16px; color: #7d8f9c; background: transparent; border: 1px solid transparent; font-family: inherit;
+  }
+  #ed-cancel-x:hover { color: #eaf2f9; background: #1a2530; border-color: #2b3743; }
+  #edcanvas {
+    display: block; width: 100%; height: auto; aspect-ratio: 3569 / 1778; max-height: 68vh;
+    border-radius: 8px; background: #0b1218; touch-action: none; cursor: crosshair;
+  }
+  #editor .edbar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+  #ed-palette { display: flex; flex-wrap: wrap; gap: 6px; }
+  .edkind {
+    display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px; border-radius: 7px;
+    cursor: pointer; font-family: inherit; font-size: 11.5px; color: #b6c6d4;
+    background: #101a22; border: 1px solid #1f2c38;
+  }
+  .edkind i {
+    width: 12px; height: 12px; border-radius: 50%; display: inline-block;
+    box-shadow: inset 0 0 0 1px rgba(0,0,0,.5), inset -2px -2px 3px rgba(0,0,0,.35), inset 2px 2px 2px rgba(255,255,255,.28);
+  }
+  .edkind:hover { border-color: #3b7ba6; color: #eaf2f9; }
+  .edkind.on { border-color: #7fd4ff; background: #1d3346; color: #eaf6ff; }
+  #editor .edactions { display: flex; flex-wrap: wrap; gap: 8px; margin-left: auto; }
+  #editor .edactions button {
+    padding: 7px 12px; border-radius: 7px; cursor: pointer; font-family: inherit; font-size: 12px;
+    color: #cfd9e2; background: #18212a; border: 1px solid #2b3743;
+  }
+  #editor .edactions button:hover:not(:disabled) { background: #202b36; color: #eaf2f9; }
+  #editor .edactions button:disabled { opacity: .4; cursor: default; }
+  #editor .edactions button kbd, #editor .edactions kbd {
+    font: 600 10px ui-monospace, Consolas, monospace; margin-left: 4px; opacity: .75;
+  }
+  #ed-delete:not(:disabled) { border-color: #6b3232; color: #ffb0b0; }
+  #ed-apply { color: #0b1218 !important; background: linear-gradient(180deg, #9bf7c4, #4be0a8) !important; border-color: #4be0a8 !important; font-weight: 600; }
+  #ed-msg { min-height: 16px; font-size: 11.5px; letter-spacing: .02em; color: #7d8f9c; }
+  #ed-msg.bad { color: #ff9b9b; }
+
+  /* 新手教程引导卡：左半边出杆，右半边看步骤；不挡左下塞盘 / 力量条 */
+  #tutorial {
+    position: fixed; right: 18px; top: 64px; width: min(340px, calc(100vw - 36px)); z-index: 5;
+    display: none;
+  }
+  #tutorial.show { display: block; }
+  #tutorial .panel {
+    padding: 14px 16px 12px; border-radius: 12px;
+    background: rgba(13,19,25,.95); border: 1px solid #2f5f80; box-shadow: 0 18px 46px rgba(0,0,0,.55);
+  }
+  #tutorial .tuhead { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+  #tutorial .tutitle { font-size: 10.5px; letter-spacing: .16em; color: #7bd8ff; font-weight: 600; }
+  #tutorial .tustep { font-size: 11px; color: #6f808d; font-variant-numeric: tabular-nums; }
+  #tutorial .tudots { margin-left: auto; display: inline-flex; gap: 4px; }
+  #tutorial .tudots i { width: 7px; height: 7px; border-radius: 50%; background: #22303c; display: inline-block; }
+  #tutorial .tudots i.done { background: #4be0a8; }
+  #tutorial .tudots i.cur { background: #ffd166; box-shadow: 0 0 0 2px rgba(255,209,102,.25); }
+  #tutorial h2 { margin: 0 0 6px; font-size: 15px; letter-spacing: .04em; color: #e6eef6; font-weight: 600; }
+  #tutorial p { margin: 0 0 8px; font-size: 12.5px; line-height: 1.7; color: #9fb0bd; }
+  #tutorial .tuhint {
+    margin: 0 0 12px; padding: 7px 10px; border-radius: 6px; font-size: 12px; color: #d8c58f;
+    background: rgba(46,36,14,.7); border: 1px solid #6a5620;
+  }
+  #tutorial .tuhint b { color: #ffe2a8; }
+  #tutorial .tubtns { display: flex; gap: 8px; }
+  #tutorial .tubtns button {
+    padding: 7px 11px; border-radius: 7px; cursor: pointer; font-family: inherit; font-size: 12px;
+    color: #cfd9e2; background: #18212a; border: 1px solid #2b3743;
+  }
+  #tutorial .tubtns button:hover { background: #202b36; color: #eaf2f9; }
+  #tutorial #tu-next { flex: 1; color: #0b1218; background: linear-gradient(180deg, #ffe2a8, #ffd166); border-color: #ffd166; font-weight: 600; }
+  #tutorial #tu-skip { color: #8b9dab; }

@@ -38,6 +38,20 @@ import {
   hideBoot,
   toast,
 } from './ui/hud';
+import { TUTORIAL_DRILL, TUTORIAL_DRILL_ID } from './core/drills';
+import type { DrillDef, TutorialSnapshot } from './core/drills';
+import { createDrillPanel } from './ui/drills-panel';
+import { createEditor } from './ui/editor';
+import { createTutorial } from './ui/tutorial';
+import {
+  applyCustomLayout,
+  refreshScore,
+  setDrill,
+  setDrillById,
+  startSnapshot,
+} from './ui/session';
+import type { StartSnapshot } from './ui/session';
+import { selectedTarget as selectedTargetOf } from './ui/aim';
 
 /* ── 自适应分辨率：目标 60fps，持续超标就降像素比，有余量再升回去 ── */
 const quality = {
@@ -119,8 +133,174 @@ function boot(): void {
   }
   mapToggle = toggleMap;
 
-  const input = bindInput(stage, { toggleMap });
+  /* ═══ T8：训练球形面板 / 手动摆球编辑器 / 新手教程 ═══
+     三者共用一个「输入锁」：任一开着时 3D 场景不再吃鼠标瞄准与出杆键，键盘先交给弹层。 */
+  // 教程的完成判定快照：在教程开始时清零的计数 + 实时可读的 aim / 辅助线档位
+  const tut = {
+    active: false,
+    thicknessAdjusted: false,
+    powerAdjusted: false,
+    shots: 0,
+    scored: false,
+    undoUsed: false,
+    prevScores: 0,
+    saved: null as StartSnapshot | null,
+    savedAid: aids.level,
+  };
+  let tutorialHandle: ReturnType<typeof createTutorial> | null = null;
+  const panelDrillId = (): string | null => {
+    const n = startSnapshot();
+    if (n.custom) return null;
+    return n.drillId;
+  };
+
+  const tutSnapshot = (): TutorialSnapshot => {
+    const sel = selectedTargetOf(STATE.game.frame, STATE.balls);
+    return {
+      selectedTarget: sel ? sel.id : null,
+      thicknessAdjusted: tut.thicknessAdjusted,
+      contactOffset: null,
+      spin: { x: aim.spin.x, y: aim.spin.y },
+      powerPreset: aim.powerPreset,
+      powerAdjusted: tut.powerAdjusted,
+      shots: tut.shots,
+      scored: tut.scored,
+      aidLevel: aids.level,
+      undoUsed: tut.undoUsed,
+    };
+  };
+
+  const leaveTutorial = (reason: 'done' | 'skip' | 'manual'): void => {
+    tut.active = false;
+    aids.level = tut.savedAid;
+    store.set('aidLevel', aids.level);
+    // 恢复到进入教程之前的球形 / 自定义摆位
+    const saved = tut.saved;
+    if (saved && saved.customBalls) applyCustomLayout(saved.customBalls, '自定义摆位');
+    else setDrillById(saved ? saved.drillId : 'break');
+    tut.saved = null;
+    if (panel) panel.setCurrent(panelDrillId());
+    refreshScore();
+    if (reason === 'done') toast('教程完成！已回到普通练习');
+    else if (reason === 'skip') toast('已跳过教程，回到练习');
+  };
+
+  tutorialHandle = createTutorial({
+    onEnter(): void {
+      if (tut.active) return;               // 「重来」时保持原保存态
+      tut.active = true;
+      tut.thicknessAdjusted = false;
+      tut.powerAdjusted = false;
+      tut.shots = 0;
+      tut.scored = false;
+      tut.undoUsed = false;
+      tut.prevScores = STATE.scores.length;
+      tut.savedAid = aids.level;
+      tut.saved = startSnapshot();
+      if (document.pointerLockElement) document.exitPointerLock?.();
+      setDrill(TUTORIAL_DRILL);
+      // 教程期间固定「保留台面」：没打进也会把母球放回原位，这样最后一步的撤销总能退回上一杆。
+      // （不写 localStorage，退出教程后各球型仍是默认的「失误重摆」）
+      STATE.game.keepTable = true;
+      // 教程期间统一从第 2 档（出球线 + 幽灵球）开始；最后一步要求按 L 切到第 4 档（走位预览）
+      if (aids.level !== 2) { aids.level = 2; store.set('aidLevel', 2); }
+      if (panel) panel.setCurrent(TUTORIAL_DRILL_ID);
+    },
+    onRestart(): void {
+      tut.thicknessAdjusted = false;
+      tut.powerAdjusted = false;
+      tut.shots = 0;
+      tut.scored = false;
+      tut.undoUsed = false;
+      tut.prevScores = 0;
+      setDrill(TUTORIAL_DRILL);
+      STATE.game.keepTable = true;
+      if (aids.level !== 2) { aids.level = 2; store.set('aidLevel', 2); }
+    },
+    onExit(reason): void { leaveTutorial(reason); },
+    snapshot: tutSnapshot,
+    toast: (m: string) => toast(m),
+  });
+
+  const editor = createEditor({
+    snapshot: () => STATE.balls,
+    onApply(balls) {
+      const out = applyCustomLayout(balls, '自定义摆位');
+      if (out.ok) {
+        if (panel) panel.setCurrent(null);
+        toast('已应用自定义摆位');
+      }
+      return out;
+    },
+    onClose(reason): void {
+      if (reason === 'applied') placeAll();
+      refreshScore();
+    },
+    toast: (m: string) => toast(m),
+  });
+
+  const panel = createDrillPanel({
+    onPickDrill(d: DrillDef): void {
+      if (STATE.game.mode !== 'practice') { toast('球型只在练习模式里有（按 M 切回练习）'); return; }
+      if (setDrill(d)) {
+        panel.setCurrent(d.id);
+        toast(`球型：${d.label}`);
+      }
+    },
+    onTutorial(): void {
+      if (STATE.game.mode !== 'practice') { toast('教程只在练习模式里有（按 M 切回练习）'); return; }
+      tutorialHandle?.start();
+    },
+    onEdit(): void {
+      if (STATE.game.mode !== 'practice') { toast('摆球只在练习模式里有（按 M 切回练习）'); return; }
+      if (play.active) { toast('这一杆还在走，等球停了再摆'); return; }
+      if (document.pointerLockElement) document.exitPointerLock?.();
+      editor.open();
+    },
+  });
+  panel.setCurrent(panelDrillId());
+
+  const openDrills = (): void => { if (!editor.visible && !tut.active) panel.toggle(); };
+  const openEditor = (): void => {
+    if (panel.visible || tut.active) return;
+    if (STATE.game.mode !== 'practice') { toast('摆球只在练习模式里有（按 M 切回练习）'); return; }
+    if (play.active) { toast('这一杆还在走，等球停了再摆'); return; }
+    if (document.pointerLockElement) document.exitPointerLock?.();
+    editor.open();
+  };
+
+  const input = bindInput(stage, {
+    toggleMap,
+    toggleDrills: openDrills,
+    toggleEditor: openEditor,
+    overlayOpen: () => panel.visible || editor.visible || tut.active,
+    inputLocked: () => panel.visible || editor.visible || tut.active,
+    overlayKey(e: KeyboardEvent): boolean {
+      if (editor.visible) { editor.key(e); return true; }
+      if (panel.visible) {
+        if (e.key === 'Escape' || e.key === 'b' || e.key === 'B') panel.close();
+        return true;                        // 面板开着时吞掉其它键，避免背后出杆
+      }
+      if (tut.active) {
+        if (e.key === 'Escape') { tutorialHandle?.escape(); return true; }
+        // 教程进行中不许切模式 / 换球型 / 开编辑器（会打乱教程摆位与步骤状态）
+        if (['m', 'M', 'n', 'N', 'b', 'B', 'i', 'I'].includes(e.key)) return true;
+        return false;                       // 其余键照常（由 step 的 check 判定）
+      }
+      return false;
+    },
+    events: {
+      thickness(off: number | null): void { if (off != null) tut.thicknessAdjusted = true; },
+      power(): void { tut.powerAdjusted = true; },
+      shot(): void { if (tut.active) tut.shots++; },
+      undo(): void { if (tut.active) tut.undoUsed = true; },
+    },
+  });
   bindHudDismiss();
+
+  // 顶部「球型 / 摆球」按钮与弹层里的入口
+  document.getElementById('drillbtn')?.addEventListener('click', e => { e.preventDefault(); openDrills(); });
+  document.getElementById('editbtn')?.addEventListener('click', e => { e.preventDefault(); openEditor(); });
 
   refreshHud();
   refreshAimUI();
@@ -141,7 +321,14 @@ function boot(): void {
     tickReplayCamera(dtMs);
     input.syncCamera();
 
-    const aiming = !play.active && !play.replay;
+    // T8：教程每帧判定当前步骤是否完成（完成则自动前进）；编辑器可见时重绘 2D 摆球画布
+    if (tut.active) {
+      if (STATE.scores.length > tut.prevScores && STATE.scores.length > 0) tut.scored = true;
+      tutorialHandle?.tick();
+    }
+    if (editor.visible) editor.draw();
+
+    const aiming = !play.active && !play.replay && !editor.visible && !panel.visible;
     const cue = cueBall();
     updateCue(
       stage, cue, aiming,

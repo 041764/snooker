@@ -27,6 +27,10 @@
       <span class="mode" id="modelabel">练习</span>
       <span id="scorebody"></span>
     </div>
+    <div id="topbtns">
+      <button id="drillbtn" type="button" title="训练球形面板（B）">球型 · 自由练习 <kbd>B</kbd></button>
+      <button id="editbtn" type="button" title="手动摆球（I）">摆球 <kbd>I</kbd></button>
+    </div>
     <div id="magframe"><span>接触点 ×6</span></div>
     <button id="mapbtn" type="button" title="2D 全台俯视图（T）" aria-pressed="false">2D 俯视 <kbd>T</kbd></button>
     <div id="map2d" aria-hidden="true">
@@ -90,7 +94,8 @@
           <dt>H</dt><dd>手中球（在 D 区重新摆母球）</dd>
           <dt>M</dt><dd>练习 ⇄ 热座对局</dd>
           <dt>G</dt><dd>认输（热座）</dd>
-          <dt>K / N</dt><dd>练习：保留台面 / 换球型</dd>
+          <dt>K / N</dt><dd>练习：保留台面 / 下一个球型</dd>
+          <dt>B / I</dt><dd>练习：打开训练球形面板（含新手教程）/ 手动摆球编辑器</dd>
           <dt>P</dt><dd>慢镜回放最近一杆</dd>
           <dt>V / [ ]</dt><dd>静音 / 音量</dd>
           <dt>Backspace / R</dt><dd>撤销（仅练习）/ 重开一局</dd>
@@ -98,6 +103,60 @@
         <p class="close">按 Esc 或点任意处关闭</p>
       </div>
     </div>
+    <!-- ═══ T8：训练球形面板（B / 点顶部「球型」按钮） ═══ -->
+    <div id="drillpanel" role="dialog" aria-label="训练球形">
+      <div class="panel">
+        <div class="dphead">
+          <h2>训练球形</h2>
+          <span class="dpsub">选一个球形直接开始 · 每换一次都会重置分数</span>
+          <button id="dp-close" type="button" title="关闭">×</button>
+        </div>
+        <div id="dp-list"></div>
+        <div class="dpfoot">
+          <button id="dp-tutorial" type="button">新手教程：分步学一遍 →</button>
+          <button id="dp-edit" type="button">手动摆球编辑器 <kbd>I</kbd></button>
+          <span class="dptip"><kbd>N</kbd> 练习中快速切下一个球型 · <kbd>Esc</kbd> 关闭</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- ═══ T8：手动摆球编辑器（E / 球形面板里的入口） ═══ -->
+    <div id="editor" role="dialog" aria-label="手动摆球">
+      <div class="panel">
+        <div class="edhead">
+          <h2>手动摆球</h2>
+          <span class="edsub" id="ed-sub">点选球 · 拖动到空位 · 从下方球盘选颜色后点台面添加 · Delete 删除</span>
+          <button id="ed-cancel-x" type="button" title="取消">×</button>
+        </div>
+        <canvas id="edcanvas"></canvas>
+        <div class="edbar">
+          <div id="ed-palette"></div>
+          <div class="edactions">
+            <button id="ed-delete" type="button" disabled>删除选中 <kbd>Del</kbd></button>
+            <button id="ed-reset" type="button" title="把摆位恢复成进入编辑器时的样子">复原</button>
+            <button id="ed-cancel" type="button">取消 <kbd>Esc</kbd></button>
+            <button id="ed-apply" type="button">应用摆位 <kbd>Enter</kbd></button>
+          </div>
+        </div>
+        <div id="ed-msg" aria-live="polite"></div>
+      </div>
+    </div>
+
+    <!-- ═══ T8：新手教程引导卡（左半边出杆，右半边看步骤） ═══ -->
+    <div id="tutorial" aria-live="polite">
+      <div class="panel">
+        <div class="tuhead"><span class="tutitle">新手教程</span><span class="tustep" id="tu-step">1/8</span><span class="tudots" id="tu-dots"></span></div>
+        <h2 id="tu-title"></h2>
+        <p id="tu-text"></p>
+        <p class="tuhint">目标：<b id="tu-hint"></b></p>
+        <div class="tubtns">
+          <button id="tu-next" type="button">下一步 →</button>
+          <button id="tu-restart" type="button">重来</button>
+          <button id="tu-skip" type="button">跳过教程</button>
+        </div>
+      </div>
+    </div>
+
     <div id="notice"></div>
     <div id="gauge">
       <div class="track"></div>

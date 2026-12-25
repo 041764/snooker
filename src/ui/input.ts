@@ -115,6 +115,26 @@ export function toggleView(stage: Stage): void {
 export interface InputHooks {
   /** T 键 / 左下「2D 俯视」按钮：切换 2D 全台俯视图 */
   toggleMap?: () => void;
+  /** B 键 / 顶部「球型」按钮：训练球形面板（T8） */
+  toggleDrills?: () => void;
+  /** I 键 / 顶部「摆球」按钮：手动摆球编辑器（T8） */
+  toggleEditor?: () => void;
+  /** 当前是否被 T8 的弹层（球形面板 / 编辑器 / 教程卡片）占用键盘 */
+  overlayOpen?: () => boolean;
+  /** T8 弹层开着时把按键转交给它；返回 true = 已处理 */
+  overlayKey?: (e: KeyboardEvent) => boolean;
+  /** 教程 / 弹层期间锁住出杆相关的输入（鼠标瞄准、蓄力、Tab 等） */
+  inputLocked?: () => boolean;
+  /** 事件钩子：给教程的 check(state) 记「用过 Q/E、Z/X、撤销」等（T8） */
+  events?: InputEvents;
+}
+
+/** T8：输入层报告给教程状态机的动作事件（纯记录，不影响原有行为） */
+export interface InputEvents {
+  thickness?(off: number | null): void;
+  power?(preset: number): void;
+  shot?(): void;
+  undo?(): void;
 }
 
 /** 绑定输入。返回每帧要调用的 tick。 */
@@ -154,8 +174,12 @@ export function bindInput(stage: Stage, hooks: InputHooks = {}): { tick: (dtSec:
     refreshHud();
   }
 
+  const lockedOut = (): boolean => !!hooks.inputLocked && hooks.inputLocked();
+  const overlayOn = (): boolean => !!hooks.overlayOpen && hooks.overlayOpen();
+
   canvas.addEventListener('pointerdown', e => {
     if (play.active) return;
+    if (lockedOut()) return;                             // T8：编辑器 / 球形面板 / 教程等占用输入
     if (STATE.placingCue) { drag.btn = -1; return; }     // 摆母球时不拉杆，顺手清掉按键态
     if (promptShown() || scorecardShown()) return;       // 弹层开着时不许出杆
 
@@ -187,6 +211,7 @@ export function bindInput(stage: Stage, hooks: InputHooks = {}): { tick: (dtSec:
 
   canvas.addEventListener('pointermove', e => {
     if (play.active) return;
+    if (lockedOut()) return;
     if (STATE.placingCue) return;
     const dx = e.movementX || 0;
     const dy = e.movementY || 0;
@@ -243,7 +268,7 @@ export function bindInput(stage: Stage, hooks: InputHooks = {}): { tick: (dtSec:
     aim.power = 0;
     refreshHud();
     if (pull < PULL.min) return;              // 点一下、或者拉太少 → 取消，不出杆
-    startShot(shotFromAim(powerFromPull(pull)));
+    if (startShot(shotFromAim(powerFromPull(pull)))) hooks.events?.shot?.();
   };
   canvas.addEventListener('pointerup', release);
   canvas.addEventListener('pointercancel', () => {
@@ -326,6 +351,12 @@ export function bindInput(stage: Stage, hooks: InputHooks = {}): { tick: (dtSec:
   window.addEventListener('keydown', ensureAudio);
 
   window.addEventListener('keydown', e => {
+    // T8：编辑器 / 球形面板 / 教程卡片开着时，按键先交给弹层；不再进入原有出杆键位
+    if (overlayOn()) {
+      const handled = hooks.overlayKey ? hooks.overlayKey(e) : true;
+      if (handled) { e.preventDefault(); e.stopPropagation(); return; }
+      // handled === false：教程进行中，按键继续走下面的正常键位（由教程步骤判定）
+    }
     // 局末记分卡 / 弹层开着时，任意键就是“继续”或忽略
     if (scorecardShown()) {
       e.preventDefault();
@@ -418,17 +449,28 @@ export function bindInput(stage: Stage, hooks: InputHooks = {}): { tick: (dtSec:
       store.set('powerPreset', v);
       refreshHud();
       toast(`力度预设 ${Math.round(v * 100)}%`);
+      hooks.events?.power?.(v);
       return;
     }
     if (e.key === 'Enter') {
       const r = startShot(shotFromAim(aim.powerPreset));
-      if (r) toast(`按预设 ${Math.round(aim.powerPreset * 100)}% 出杆`);
+      if (r) { toast(`按预设 ${Math.round(aim.powerPreset * 100)}% 出杆`); hooks.events?.shot?.(); }
       return;
     }
     // Q / E：厚薄微调，接触点每次移动固定 2mm
     if (e.key === 'q' || e.key === 'Q' || e.key === 'e' || e.key === 'E') {
       const off = nudgeThickness(STATE.game.frame, STATE.balls, (e.key === 'e' || e.key === 'E') ? 1 : -1);
       if (off == null) toast('先按 Tab 选一颗目标球');
+      hooks.events?.thickness?.(off);
+      return;
+    }
+    // T8：B 球形面板 / I 手动摆球编辑器（避开已用键：A/D/C/F/G/H/J(未用)/K/L/M/N/O/P/Q/E/R/T/V/Z/X）
+    if (e.key === 'b' || e.key === 'B') {
+      hooks.toggleDrills?.();
+      return;
+    }
+    if (e.key === 'i' || e.key === 'I') {
+      hooks.toggleEditor?.();
       return;
     }
     // 音量： [ ] 减增 10%，V 静音
@@ -474,7 +516,7 @@ export function bindInput(stage: Stage, hooks: InputHooks = {}): { tick: (dtSec:
     }
     if (e.key === 'Backspace') {
       e.preventDefault();                    // 不然会退回到上一个页面
-      if (undoPractice()) toast('已撤销上一杆');
+      if (undoPractice()) { toast('已撤销上一杆'); hooks.events?.undo?.(); }
       return;
     }
     if (e.key === 'r' || e.key === 'R') {

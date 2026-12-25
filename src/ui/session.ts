@@ -40,9 +40,10 @@ import {
   showScorecard,
   toast,
 } from './hud';
+import { DRILLS, frameForLayout, frameFromBuild, validateLayout, withHiddenReds } from '../core/drills';
+import type { DrillDef } from '../core/drills';
+import { cloneFrame } from '../core/rules';
 import {
-  DRILLS,
-  applyDrill,
   cloneBalls,
   concededState,
   isPractice,
@@ -89,6 +90,48 @@ let stageRef: Stage | null = null;
 
 export function attachStage(stage: Stage | null): void {
   stageRef = stage;
+}
+
+/* ── 练习起始摆位：球型的 build 结果或手动摆球「应用」的结果（T8）。
+   「重开」(R) / 练习失误重摆都会回到这里；null = 标准 22 颗开局。 ── */
+interface StartLayout {
+  balls: BallLayout[];      // 完整 22 颗（不在台上的 onTable=false）
+  frame: Frame;             // 全新 frame（零分、对应红球阶段 / 清彩）
+  label: string;
+  drill: number;            // DRILLS 下标；-1 = 自定义摆位 / 教程等
+  custom: boolean;
+}
+let start: StartLayout | null = null;
+
+function replaceBalls(src: readonly BallLayout[]): void {
+  state.balls.length = 0;
+  for (const b of src) state.balls.push({ ...b });
+}
+
+/** 当前球型显示名（给计分条上的「球型」按钮） */
+export function currentDrillLabel(): string {
+  return start ? start.label : DRILLS[0].label;
+}
+
+/** 当前是否是自定义（手动摆球）起始摆位 */
+export function isCustomStart(): boolean {
+  return !!start && start.custom;
+}
+
+export interface StartSnapshot {
+  /** 当前自定义摆位（在台球位）；标准 / 球形起始为 null */
+  customBalls: BallLayout[] | null;
+  drillId: string;
+  custom: boolean;
+}
+
+/** 给新手教程「进入时记住、退出时恢复」用：当前起始摆位的快照 + 对应球形 id */
+export function startSnapshot(): StartSnapshot {
+  if (start && start.custom) {
+    return { customBalls: start.balls.filter(b => b.onTable !== false).map(b => ({ ...b })), drillId: 'break', custom: true };
+  }
+  if (start && start.drill >= 0) return { customBalls: null, drillId: DRILLS[start.drill].id, custom: false };
+  return { customBalls: null, drillId: 'free', custom: false };
 }
 
 export function placeAll(): void {
@@ -228,15 +271,23 @@ export function resetScoreHistory(): void {
 }
 
 export function restartGame(): void {
-  resetTable();
+  if (start) {
+    // 回到练习会话的起始摆位（球型 / 自定义摆位），而不是一律标准 22 颗
+    replaceBalls(start.balls);
+  } else {
+    resetBalls(state.balls);
+  }
+  play.active = false;
+  play.result = null;
   pendingScore = null;
   // 注意：不清评分历史、不隐藏评分卡 —— 练习失误后重摆台面也要能看到这一杆的评分（T6 验收）
-  state.game.frame = newFrame();
+  state.game.frame = start ? cloneFrame(start.frame) : newFrame();
   state.game.snapshot = null;
   state.game.fouls = [];
   state.game.missCount = [0, 0];
   state.game.placedInHand = false;
   state.placingCue = false;
+  placeAll();
   refreshScore();
   refreshNotice();
   markReady();
@@ -246,6 +297,7 @@ export function restartGame(): void {
 export function setMode(mode: Mode): Mode {
   state.game.mode = mode;
   state.game.drill = 0;
+  start = null;
   state.game.keepTable = false;
   state.game.missCount = [0, 0];
   state.game.fouls = [];
@@ -277,22 +329,65 @@ export function replayAfterMiss(offender: PlayerIndex): boolean {
   return true;
 }
 
-/** N：切到下一个球型。只在练习模式有效。 */
-export function nextDrill(): { id: string; label: string } | null {
+/** 把一份起始摆位落到会话：替换台面球位、重置分数 / 快照 / 评分历史。只在练习模式有效。 */
+function useStart(next: StartLayout): boolean {
   const g = state.game;
-  if (!isPractice(g)) { toast('球型只在练习模式里有（按 M 切回练习）'); return null; }
-  g.drill = (g.drill + 1) % DRILLS.length;
-  g.frame = applyDrill(state.balls, g.drill);
+  if (!isPractice(g)) { toast('球型只在练习模式里有（按 M 切回练习）'); return false; }
+  if (play.active) { toast('这一杆还在走，等球停了再换'); return false; }
+  start = { balls: cloneBalls(next.balls), frame: cloneFrame(next.frame), label: next.label, drill: next.drill, custom: next.custom };
+  g.drill = next.drill;
+  g.frame = cloneFrame(next.frame);
   g.snapshot = null;
+  g.fouls = [];
+  g.missCount = [0, 0];
   g.placedInHand = false;
+  g.keepTable = false;
   state.placingCue = false;
   aim.targetId = null;
+  replaceBalls(start.balls);
   resetScoreHistory();
   placeAll();
   refreshScore();
   refreshNotice();
   markReady();
-  return DRILLS[g.drill];
+  return true;
+}
+
+function startFromDrill(d: DrillDef, index: number): StartLayout {
+  const b = d.build();
+  return { balls: b.balls, frame: frameFromBuild(b), label: d.label, drill: index, custom: false };
+}
+
+/** 直接切到某个球形（球形面板 / 教程入口）。只在练习模式有效。 */
+export function setDrill(d: DrillDef): boolean {
+  const idx = DRILLS.indexOf(d);
+  return useStart(startFromDrill(d, idx));
+}
+
+/** 按 id 切到某个球形（'free' / 'long' …）。找不到返回 false。 */
+export function setDrillById(id: string): boolean {
+  const d = DRILLS.find(x => x.id === id);
+  return d ? setDrill(d) : false;
+}
+
+/** N：切到下一个球型。只在练习模式有效。 */
+export function nextDrill(): { id: string; label: string } | null {
+  if (!isPractice(state.game)) { toast('球型只在练习模式里有（按 M 切回练习）'); return null; }
+  const cur = start && start.drill >= 0 ? start.drill : 0;
+  const d = DRILLS[(cur + 1) % DRILLS.length];
+  return setDrill(d) ? d : null;
+}
+
+/** 手动摆球「应用」：校验通过后设为当前练习会话的起始摆位（重开 / 失误重摆都回到它）。 */
+export function applyCustomLayout(balls: readonly BallLayout[], label = '自定义摆位'): { ok: boolean; issues: string[] } {
+  const full = withHiddenReds(balls);
+  const frame = frameForLayout(full);
+  const check = validateLayout(full, frame);
+  if (!check.ok) return check;
+  if (!isPractice(state.game)) { toast('摆球只在练习模式里有（按 M 切回练习）'); return { ok: false, issues: ['只在练习模式可用'] }; }
+  if (play.active) return { ok: false, issues: ['这一杆还在走，等球停了再应用'] };
+  const ok = useStart({ balls: full, frame, label, drill: -1, custom: true });
+  return ok ? { ok: true, issues: [] } : { ok: false, issues: ['当前无法应用'] };
 }
 
 /** K：练习模式「保留台面」开关 */
@@ -441,7 +536,8 @@ export function refreshScore(): void {
     frame: f,
     best: state.game.best,
     keepTable: state.game.keepTable,
-    drillLabel: state.game.drill ? DRILLS[state.game.drill].label : null,
+    drillLabel: start && (start.drill !== 0 || start.custom) ? start.label : null,
+    drillButton: currentDrillLabel(),
     tail,
     stat,
   });

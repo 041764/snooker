@@ -7,14 +7,12 @@
 import {
   BAULK_X,
   BALL_R,
-  HALF_W,
   T,
   initialLayout,
 } from '../core/table';
 import type { BallLayout } from '../core/table';
 import type { ShotResult } from '../core/physics';
 import {
-  COLOUR_ORDER,
   applyShotResult,
   clampToD,
   cloneFrame,
@@ -26,6 +24,8 @@ import {
   updateMissCounts,
 } from '../core/rules';
 import type { BallPosition, Frame, PlayerIndex, RuleEvent } from '../core/rules';
+import { DRILLS as CORE_DRILLS, frameFromBuild } from '../core/drills';
+import type { DrillDef } from '../core/drills';
 
 export type Mode = 'practice' | 'match';
 
@@ -182,83 +182,23 @@ export function replayAfterMissPure(g: GameState, balls: BallLayout[], offender:
   return true;
 }
 
-/* ── 固定球型（练习用）。每个都从标准摆位改出来，改完重置分数。 ── */
+/* ── 固定球型（练习用）：数据与摆法在 core/drills.ts（纯数据、可单测）。
+   这里保留 legacy 的 applyDrill(balls, index) 入口：把球型 build 的结果原地写进 balls，返回 frame。 ── */
 
-export interface Drill {
-  id: string;
-  label: string;
-  /** 把 balls 原地摆成该球型，返回对应的 frame */
-  apply(balls: BallLayout[]): Frame;
+export const DRILLS: readonly DrillDef[] = CORE_DRILLS;
+
+/** 把某个球型摆到 balls 里（原地替换内容），返回对应的 frame */
+export function applyDrillBuild(balls: BallLayout[], d: DrillDef): Frame {
+  const b = d.build();
+  balls.length = 0;
+  for (const x of b.balls) balls.push({ ...x });
+  return frameFromBuild(b);
 }
-
-const hideAllReds = (balls: BallLayout[]): void => {
-  for (const b of balls) if (b.kind === 'red') b.onTable = false;
-};
-
-const placeBall = (balls: BallLayout[], id: string, x: number, z: number): void => {
-  const b = balls.find(t => t.id === id);
-  if (!b) return;
-  b.x = x;
-  b.z = z;
-  b.onTable = true;
-};
-
-export const DRILLS: readonly Drill[] = Object.freeze([
-  {
-    id: 'break', label: '开球',
-    apply(balls) { resetBalls(balls); return newFrame(); },
-  },
-  {
-    id: 'long', label: '长台进攻',
-    apply(balls) {
-      resetBalls(balls);
-      hideAllReds(balls);
-      placeBall(balls, 'red-0', 1620, 740);
-      placeBall(balls, 'red-1', 1620, -740);
-      placeBall(balls, 'red-2', 1250, 520);
-      placeBall(balls, 'cue', -1247.5, 0);
-      return { ...newFrame(), redsLeft: 3 };
-    },
-  },
-  {
-    id: 'frozen', label: '贴库球',
-    apply(balls) {
-      resetBalls(balls);
-      hideAllReds(balls);
-      placeBall(balls, 'red-0', 800, HALF_W - BALL_R);       // 贴顶库
-      placeBall(balls, 'red-1', -300, -(HALF_W - BALL_R));   // 贴底库
-      placeBall(balls, 'cue', -400, 300);
-      return { ...newFrame(), redsLeft: 2 };
-    },
-  },
-  {
-    id: 'snooker', label: '解斯诺克',
-    apply(balls) {
-      resetBalls(balls);
-      hideAllReds(balls);
-      for (let i = 0; i < 6; i++) placeBall(balls, 'red-' + i, 700 + (i % 3) * 55, (i - 2.5) * 55);
-      placeBall(balls, 'cue', 1700, 0);                      // 躲在黑球后面
-      return { ...newFrame(), redsLeft: 6 };
-    },
-  },
-  {
-    id: 'clear', label: '清彩',
-    apply(balls) {
-      resetBalls(balls);
-      hideAllReds(balls);
-      placeBall(balls, 'cue', -1247.5, 0);
-      return {
-        ...newFrame(), redsLeft: 0, phase: 'colours', ballOn: 'yellow',
-        coloursOn: COLOUR_ORDER.slice(),
-      };
-    },
-  },
-]);
 
 /** 切到第 index 个球型（练习专用；调用方负责把 state 落到会话）。 */
 export function applyDrill(balls: BallLayout[], index: number): Frame {
-  const d = DRILLS[index % DRILLS.length];
-  return d.apply(balls);
+  const n = CORE_DRILLS.length;
+  return applyDrillBuild(balls, CORE_DRILLS[((index % n) + n) % n]);
 }
 
 /* ── 一杆之后的会话计划 ── */

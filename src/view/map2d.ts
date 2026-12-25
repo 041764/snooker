@@ -150,7 +150,9 @@ export function drawMap2D(ctx: Ctx2DLike, v: Map2DView): void {
   const c0y = tf.sy(-MAP_BOUNDS.halfZ + T.railWidth), c1y = tf.sy(MAP_BOUNDS.halfZ - T.railWidth);
   ctx.strokeStyle = '#0c6444';
   ctx.lineWidth = Math.max(2, T.cushionDepth * tf.scale);
-  ctx.strokeRect((c0x + c1x) / 2, (c0y + c1y) / 2, c1x - c0x, c1y - c0y);
+  // strokeRect 的线宽有一半露在矩形外：把矩形四边向内收半个线宽，库皮色才只落在木框与库鼻线之间
+  const halfLW = ctx.lineWidth / 2;
+  ctx.strokeRect(c0x + halfLW, c0y + halfLW, (c1x - c0x) - 2 * halfLW, (c1y - c0y) - 2 * halfLW);
 
   // 台呢边线
   ctx.strokeStyle = 'rgba(255,255,255,0.22)';
