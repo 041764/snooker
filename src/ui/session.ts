@@ -92,6 +92,80 @@ export function attachStage(stage: Stage | null): void {
   stageRef = stage;
 }
 
+/* ── T11：好友房（duel）适配钩子 ──────────────────────────────────────────
+   本地模式（练习 / 热座）下全部为 null，行为与 T10 之前逐位一致。
+   好友房模式下由 src/ui/duel.ts 注入：
+   · beforeShot(shot)：拦截本地 startShot（不本地模拟，交给服务端权威结算）；
+   · afterSettle(res)：远程/本地一杆播完后接管结算（直接采用服务端下发的 frame/balls）；
+   · getDifficulty()：远端权威档位（本地 difficultyOf() 仅练习/热座用）；
+   · inputAllowed()：当前是否轮到本玩家（false 时锁住出杆与摆母球）。 */
+export interface DuelHooks {
+  beforeShot?: (shot: Shot) => boolean;
+  afterSettle?: (res: ShotResult) => boolean;
+  getDifficulty?: () => ReturnType<typeof difficultyOf> | undefined;
+  inputAllowed?: () => boolean;
+  /** 好友房：母球在 D 区放好 → 通知服务端（placeCue） */
+  onPlaceCue?: (x: number, z: number) => void;
+  /** 好友房：G 认输 / R 重开等本地会话命令被拦截（返回 true = 已接管） */
+  interceptKey?: (key: string) => boolean;
+  /** 好友房：计分条模式标签（如「好友房」） */
+  modeLabel?: () => string | undefined;
+}
+export const duelHooks: DuelHooks = {};
+
+export function setDuelHooks(next: Partial<DuelHooks> | null): void {
+  const d = duelHooks as Record<string, unknown>;
+  for (const k of ['beforeShot', 'afterSettle', 'getDifficulty', 'inputAllowed', 'onPlaceCue', 'interceptKey', 'modeLabel']) delete d[k];
+  if (next) Object.assign(d, next);
+}
+
+/** 好友房：用服务端下发的 frame + 球位直接落地（不跑本地裁判） */
+export function applyServerPosition(frame: Frame, balls: readonly BallLayout[]): void {
+  state.game.frame = cloneFrame(frame);
+  state.balls.length = 0;
+  for (const b of balls) state.balls.push({ ...b });
+  state.placingCue = false;
+  state.game.placedInHand = false;
+  aim.targetId = null;
+  placeAll();
+  refreshScore();
+  refreshNotice();
+}
+
+/** 好友房：用同一份出杆参数在本地重算轨迹（物理确定性），仅用于播放，不结算 */
+export function playRemoteShot(shot: Shot, difficultyName?: 'real' | 'normal' | 'casual'): ShotResult | null {
+  if (play.active) return null;
+  const layout = state.balls.map(b => ({ ...b }));
+  const result = simulateShot(layout, shot, { difficulty: difficultyName || difficultyOf() });
+  pendingScore = null;
+  play.result = result;
+  play.t = 0;
+  play.evIndex = 0;
+  play.active = true;
+  play.replay = false;
+  play.speed = 1;
+  play.clipMs = 0;
+  return result;
+}
+
+/** 好友房：取消正在播放的轨迹（重连快照 / 重开一局时） */
+export function cancelPlayback(): void {
+  play.active = false;
+  play.result = null;
+  play.replay = false;
+  play.speed = 1;
+  play.clipMs = 0;
+}
+
+/** 好友房：把台面立即对齐到给定球位（不做回放；快照/重连/重打回滚用） */
+export function syncTableFromWire(frame: Frame, wireBalls: readonly { id: string; x: number; z: number; onTable: boolean }[]): void {
+  const next = state.balls.map(b => {
+    const w = wireBalls.find(x => x.id === b.id);
+    return w ? { ...b, x: w.x, z: w.z, onTable: w.onTable !== false } : { ...b };
+  });
+  applyServerPosition(frame, next);
+}
+
 /* ── 练习起始摆位：球型的 build 结果或手动摆球「应用」的结果（T8）。
    「重开」(R) / 练习失误重摆都会回到这里；null = 标准 22 颗开局。 ── */
 interface StartLayout {
@@ -169,6 +243,7 @@ export function shotFromAim(power: number): Shot {
 
 export function startShot(shot: Shot): ShotResult | null {
   if (play.active) return null;
+  if (duelHooks.beforeShot && duelHooks.beforeShot(shot)) return null;   // T11：好友房交给服务端
   if (state.game.frame.over) {
     toast('本局已结束，按 R 重开一局');
     return null;
@@ -228,7 +303,7 @@ function settleTable(): void {
   play.active = false;
   play.result = null;
   placeAll();
-  onShotSettled(res);
+  if (!(duelHooks.afterSettle && duelHooks.afterSettle(res))) onShotSettled(res);
   markReady();
 }
 
@@ -508,6 +583,10 @@ export function placeCueBallAt(x: number, z: number): boolean {
   state.placingCue = false;
   placeAll();
   refreshNotice();
+  if (duelHooks.onPlaceCue) {
+    const cue = state.balls.find(b => b.id === 'cue');
+    if (cue) duelHooks.onPlaceCue(cue.x, cue.z);
+  }
   return true;
 }
 
@@ -533,6 +612,7 @@ export function refreshScore(): void {
   const stat = st.shots ? `<span class="stat">命中 ${st.rate}% · 均 ${st.avg.toFixed(1)}s</span>` : '';
   renderScore({
     mode: state.game.mode,
+    modeLabel: duelHooks.modeLabel ? duelHooks.modeLabel() : undefined,
     frame: f,
     best: state.game.best,
     keepTable: state.game.keepTable,

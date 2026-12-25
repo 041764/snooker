@@ -11,7 +11,8 @@
     "preview": "vite preview",
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
-    "bench:ai": "node scripts/bench-ai.ts"
+    "bench:ai": "node scripts/bench-ai.ts",
+    "server": "node server/index.ts"
   },
   "dependencies": {
     "three": "0.160.0"

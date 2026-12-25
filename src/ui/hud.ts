@@ -202,6 +202,8 @@ export function hideScorecard(): void {
 /* ── 计分条 ── */
 export interface ScoreView {
   mode: 'practice' | 'match';
+  /** 可选：覆盖模式标签（好友房用「好友房」） */
+  modeLabel?: string;
   frame: Frame;
   best: number;
   keepTable: boolean;
@@ -216,7 +218,7 @@ export function renderScore(v: ScoreView): void {
   const modeEl = byId('modelabel');
   const body = byId('scorebody');
   const drillBtn = byId<HTMLButtonElement>('drillbtn');
-  if (modeEl) modeEl.textContent = v.mode === 'match' ? '热座' : '练习';
+  if (modeEl) modeEl.textContent = v.modeLabel ?? (v.mode === 'match' ? '热座' : '练习');
   // 球型按钮：练习模式常显（点它或按 B 打开球形面板）；热座隐藏
   if (drillBtn) {
     drillBtn.style.display = v.mode === 'match' ? 'none' : '';

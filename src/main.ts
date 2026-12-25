@@ -46,6 +46,7 @@ import type { DrillDef, TutorialSnapshot } from './core/drills';
 import { createDrillPanel } from './ui/drills-panel';
 import { createEditor } from './ui/editor';
 import { createTutorial } from './ui/tutorial';
+import { initDuel } from './ui/duel';
 import {
   applyCustomLayout,
   refreshScore,
@@ -272,13 +273,16 @@ function boot(): void {
     editor.open();
   };
 
+  // T11：好友房（未开启时 locked()/modalOpen() 恒为 false，本地模式不受影响）
+  const duel = initDuel();
   const input = bindInput(stage, {
     toggleMap,
     toggleDrills: openDrills,
     toggleEditor: openEditor,
-    overlayOpen: () => panel.visible || editor.visible || tut.active,
-    inputLocked: () => panel.visible || editor.visible || tut.active,
+    overlayOpen: () => panel.visible || editor.visible || tut.active || duel.modalOpen(),
+    inputLocked: () => panel.visible || editor.visible || tut.active || duel.locked(),
     overlayKey(e: KeyboardEvent): boolean {
+      if (duel.modalOpen()) return true;
       if (editor.visible) { editor.key(e); return true; }
       if (panel.visible) {
         if (e.key === 'Escape' || e.key === 'b' || e.key === 'B') panel.close();
@@ -322,6 +326,7 @@ function boot(): void {
 
     input.tick(dtMs / 1000);
     tickPlayback(dtMs);
+    duel.tick();
     const replaying = play.replay;
     tickReplayCamera(dtMs);
 
