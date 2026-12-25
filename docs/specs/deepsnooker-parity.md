@@ -128,7 +128,7 @@
 - [ ] **T12 打磨、性能、文档与单文件交付** — 验收：`npm test` 全绿；`npm run build` 产出单文件 HTML ≤ 6MB；`README.md` 更新安装/操作/联网说明
       依赖：T4、T5、T8、T11
       触及：`vite.config.ts`、`scripts/*`、`README.md`、`src/*`
-- [ ] **T13 AI 接入界面 + 裁判补齐项接入界面 + 集成收尾** — 验收：`npm test` 全绿；浏览器里可选「人机对战」四档对手并打完一局；自由球申报菜单 / 手动 Miss / 推杆连击提示在界面可用；`npm run build` 仍产出单文件 HTML
+- [x] **T13 AI 接入界面 + 裁判补齐项接入界面 + 集成收尾** — 验收：`npm test` 全绿；浏览器里可选「人机对战」四档对手并打完一局；自由球申报菜单 / 手动 Miss / 推杆连击提示在界面可用；`npm run build` 仍产出单文件 HTML
       依赖：T5、T7、T9、T11、T12
       触及：`src/ui/*`、`src/main.ts`、`index.html`、`src/styles/*`、`tests/ui-*.test.ts`
       说明：T7 的 freeBallNominee/贴球/推杆连击/手动 Miss 与 T9 的 AI 四档目前只在 `src/core` 有纯函数与测试，
