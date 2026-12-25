@@ -388,16 +388,31 @@ export function renderStage(stage: Stage): void {
   // 俯视时单盏聚光灯已够亮，把两盏各降一半，台面不再过曝
   const gain = 1 - 0.5 * t;
   for (const sp of stage.lampSpots) sp.intensity = LAMP_BASE_INTENSITY * gain;
-  stage.renderer.render(stage.scene, stage.camera);
-  stage.aids.magnifier.render(stage.renderer, stage.scene);
+  renderScene(stage);
 }
 
-/** 当前帧的渲染统计（draw calls / 三角面），用于性能基线记录。 */
+/** 当前帧的渲染统计（draw calls / 三角面），用于性能基线记录。
+    three 的 renderer.info 在主画面 render 之后会被放大镜那次 render 重置（autoReset），
+    所以这里把「主画面 + 放大镜」两次的 calls/triangles 合起来给，才是整帧总账。 */
+const _frameCalls = { calls: 0, triangles: 0 };
+export function renderScene(stage: Stage): void {
+  const info = stage.renderer.info;
+  stage.renderer.render(stage.scene, stage.camera);
+  _frameCalls.calls = info.render.calls;
+  _frameCalls.triangles = info.render.triangles;
+  stage.aids.magnifier.render(stage.renderer, stage.scene);
+  if (stage.aids.magnifier.visible) {
+    _frameCalls.calls += info.render.calls;
+    _frameCalls.triangles += info.render.triangles;
+  }
+}
 export function frameStats(stage: Stage): { calls: number; triangles: number; geometries: number; textures: number } {
   const info = stage.renderer.info;
+  const calls = Math.max(_frameCalls.calls, info.render.calls);
+  const triangles = Math.max(_frameCalls.triangles, info.render.triangles);
   return {
-    calls: info.render.calls,
-    triangles: info.render.triangles,
+    calls,
+    triangles,
     geometries: info.memory.geometries,
     textures: info.memory.textures,
   };
