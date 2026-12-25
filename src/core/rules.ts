@@ -12,10 +12,10 @@
 
 import { BAULK_X, BALL_R, HALF_L, SPOTS, T, inD } from './table';
 import type { ColourName, Vec2 } from './table';
-import type { ShotResult } from './physics';
+import type { FoulHint, ShotResult } from './physics';
 
 export { inD };
-export type { ColourName, Vec2, ShotResult };
+export type { ColourName, FoulHint, Vec2, ShotResult };
 
 /* ── 常量表 ─────────────────────────────────────────────── */
 
@@ -69,6 +69,10 @@ export interface Frame {
   /** 下一杆从 D 区手中球开始 */
   handInHand: boolean;
   freeBall: boolean;
+  /** 自由球申报（T7）：被指定当作 ball on 打的彩球 id（如 'black'）；null = 未申报（沿用旧行为） */
+  freeBallNominee: string | null;
+  /** 黑球决胜（T7）：平分后重摆黑球，下一杆得分或犯规即结束本局 */
+  respottedBlack: boolean;
   over: boolean;
   winner: PlayerIndex | null;
 }
@@ -123,6 +127,19 @@ export interface FrameOverEvent {
   type: 'frameOver';
   winner: PlayerIndex;
 }
+/** 手动 Miss（T7）：对手/裁判判 Miss 并记一次连 Miss */
+export interface MissEvent {
+  type: 'miss';
+  by: PlayerIndex;          // 被判 Miss 的出杆方
+  player: PlayerIndex;      // 受益方（对手）
+  count: number;            // 连续 Miss 次数
+  manual: boolean;
+}
+/** 黑球决胜（T7）：平分后重摆黑球 */
+export interface RespottedBlackEvent {
+  type: 'respottedBlack';
+  player: PlayerIndex;      // 下一杆（手中球）出杆方
+}
 
 export type RuleEvent =
   | FoulEvent
@@ -131,7 +148,9 @@ export type RuleEvent =
   | HandInHandEvent
   | FreeBallEvent
   | PotEvent
-  | FrameOverEvent;
+  | FrameOverEvent
+  | MissEvent
+  | RespottedBlackEvent;
 
 export interface RuleOutcome {
   frame: Frame;
@@ -172,6 +191,8 @@ export function newFrame(opts?: NewFrameOptions): Frame {
     pendingRespot: [],                              // 需要摆回点位的彩球
     handInHand: false,                              // 下一杆从 D 区手中球开始
     freeBall: false,
+    freeBallNominee: null,                          // 自由球申报的彩球 id（未申报 = null）
+    respottedBlack: false,                          // 平分后重摆黑球决胜
     over: false,
     winner: null,
   };
@@ -183,26 +204,84 @@ export function cloneFrame(f: Frame): Frame {
     players: [{ ...f.players[0] }, { ...f.players[1] }],
     coloursOn: f.coloursOn.slice(),
     pendingRespot: f.pendingRespot.slice(),
+    // 兼容没有这些字段的旧 frame（T7 之前构造的测试对象）
+    freeBallNominee: f.freeBallNominee ?? null,
+    respottedBlack: f.respottedBlack ?? false,
   };
 }
 
 const otherPlayer = (p: PlayerIndex): PlayerIndex => (p === 0 ? 1 : 0);
 
-/** 该球当前是否“目标球” */
-export function isOn(f: Frame, id: string | null | undefined): boolean {
-  const k = ballKind(id);
-  if (!k || k === 'cue') return false;
-  if (f.freeBall) return true;                      // 自由球：这一杆任何球都算目标球
+/** 已申报的自由球（彩球 id）。不合法或未申报返回 null。
+    依据 WPBSA Section 3 Rule 12（Snookered After a Foul）：被指定为 ball on 的必须是一颗彩球，
+    且不能是当前真正的 ball on 本身（清彩阶段）。 */
+function nomineeOf(f: Frame): string | null {
+  if (!f.freeBall) return null;
+  const n = f.freeBallNominee;
+  if (!n) return null;
+  const k = ballKind(n);
+  if (!k || k === 'cue' || k === 'red') return null;
+  if (f.ballOn === k) return null;
+  return k;
+}
+
+/** 不考虑自由球时，某球种是不是真正的 ball on */
+function realKindOn(f: Frame, k: BallKind): boolean {
   if (f.ballOn === 'red') return k === 'red';
   if (f.ballOn === 'colour') return k !== 'red';    // 红球阶段打完红后的任意彩球
   return k === f.ballOn;
 }
 
+/** 该球当前是否“目标球” */
+export function isOn(f: Frame, id: string | null | undefined): boolean {
+  const k = ballKind(id);
+  if (!k || k === 'cue') return false;
+  if (f.freeBall) {
+    // 自由球（T7）：已申报时，被指定的彩球与真正的 ball on 都算目标球，其余一律不算；
+    // 未申报（freeBallNominee 为空）维持旧行为 —— 这一杆任何球都算目标球（默认按先碰到的球申报）。
+    const nominee = nomineeOf(f);
+    if (nominee) return k === nominee || realKindOn(f, k);
+    return true;
+  }
+  return realKindOn(f, k);
+}
+
+/* ── 自由球申报（T7） ──
+   依据 WPBSA Section 3 Rule 12：
+   · 犯规判 Free ball 后，下一杆球员可以指定任意一颗**彩球**作为 ball on；
+   · 红球阶段：指定彩球当红球打，进袋按红球计 1 分并摆回；若同时打进红球与指定球，各计 1 分；
+   · 清彩阶段：指定除当前 ball on 外的任意彩球，进袋按**真正的 ball on** 计分并摆回；
+     若同时打进指定球与真正的 ball on，只计真正 ball on 的分值，指定球摆回；
+   · 必须先碰指定球或真正的 ball on；打进真正的 ball on 同样有效。 */
+
+/** 申报自由球：把 ballId 指定为这一杆的 ball on。不合法（非彩球、或清彩阶段指定 ball on 本身、
+    当前不是自由球）时原样返回新 frame、不写申报。纯函数，不修改入参。 */
+export function nominateFreeBall(frame: Frame, ballId: string | null | undefined): Frame {
+  const f = cloneFrame(frame);
+  if (!f.freeBall) return f;
+  if (ballId == null) { f.freeBallNominee = null; return f; }
+  const k = ballKind(ballId);
+  if (!k || k === 'cue' || k === 'red') return f;
+  if (f.ballOn === k) return f;
+  f.freeBallNominee = k;
+  return f;
+}
+
+/** 清除自由球状态（含申报）。下一杆结束后由 applyShotResult 自动调用；也可显式放弃申报。 */
+export function clearFreeBall(frame: Frame): Frame {
+  const f = cloneFrame(frame);
+  f.freeBall = false;
+  f.freeBallNominee = null;
+  return f;
+}
+
 export function onLabel(f: Frame): string {
-  if (f.ballOn === 'red') return '红球';
-  if (f.ballOn === 'colour') return '任意彩球';
-  const label = f.ballOn ? KIND_LABEL[f.ballOn] : '';
-  return label || String(f.ballOn);
+  let base: string;
+  if (f.ballOn === 'red') base = '红球';
+  else if (f.ballOn === 'colour') base = '任意彩球';
+  else base = (f.ballOn ? KIND_LABEL[f.ballOn] : '') || String(f.ballOn);
+  const nominee = nomineeOf(f);
+  return nominee ? `${base}（自由球：${KIND_LABEL[nominee as BallKind]}）` : base;
 }
 
 export const lowestColourOn = (f: Frame): ColourName | null =>
@@ -222,11 +301,12 @@ export function resetBallOn(f: Frame): void {
   f.ballOn = lowestColourOn(f);
 }
 
-/** 罚分基数：目标的球的分值（不包含 4 分下限，由调用方取 max） */
+/** 罚分基数：目标的球的分值（不包含 4 分下限，由调用方取 max）。
+    自由球已申报时，红后彩球（ballOn==='colour'）按申报的彩球分值算。 */
 export function onValueForFoul(f: Frame, first?: string | null): number {
   if (f.ballOn === 'red') return BALL_VALUE.red;
   if (f.ballOn === 'colour') {
-    const k = ballKind(first);
+    const k = ballKind(nomineeOf(f) || first);
     return k && k !== 'red' && k !== 'cue' ? BALL_VALUE[k] : 0;
   }
   return (f.ballOn && BALL_VALUE[f.ballOn]) || 0;
@@ -303,20 +383,35 @@ export function isSnookered(
   return !hasDirectPath(cue, balls, id => isOn(f, id));
 }
 
+/** 母球与台面上哪些球相贴（球心距 = 球径，容差 ±0.6mm）。
+    依据 WPBSA Section 3 Rule 8（Touching Ball）：要区分贴的是不是目标球 ——
+    · on：贴着的是目标球 → 把母球打走（不推动它）即视为已先碰到该目标球，无须再碰别的球；
+    · off：贴着的不是目标球 → 不算碰到目标球，必须把母球打走（不推动它）并先碰到目标球；
+      该球若被推动即构成推杆犯规（按涉及球最高分罚）。 */
+export function touchingBalls(
+  layout: readonly BallPosition[] | null | undefined,
+  f: Frame,
+): { on: string[]; off: string[] } {
+  const on: string[] = [];
+  const off: string[] = [];
+  if (!layout) return { on, off };
+  const cue = layout.find(b => b.id === 'cue');
+  if (!cue) return { on, off };
+  for (const b of layout) {
+    if (b.id === 'cue' || b.onTable === false) continue;
+    if (Math.abs(Math.hypot(b.x - cue.x, b.z - cue.z) - T.ballDiameter) > 0.6) continue;
+    if (isOn(f, b.id)) on.push(b.id);
+    else off.push(b.id);
+  }
+  return { on, off };
+}
+
 /** 母球是否与某颗目标球相贴（球心距 = 球径）。返回那颗球的 id。 */
 export function touchingBallOn(
   layout: readonly BallPosition[] | null | undefined,
   f: Frame,
 ): string | null {
-  if (!layout) return null;
-  const cue = layout.find(b => b.id === 'cue');
-  if (!cue) return null;
-  for (const b of layout) {
-    if (b.id === 'cue' || b.onTable === false) continue;
-    if (!isOn(f, b.id)) continue;
-    if (Math.abs(Math.hypot(b.x - cue.x, b.z - cue.z) - T.ballDiameter) <= 0.6) return b.id;
-  }
-  return null;
+  return touchingBalls(layout, f).on[0] || null;
 }
 
 /* ── 回点让位（纯数据，不读全局台面） ── */
@@ -414,11 +509,22 @@ export interface MissOutcome {
   frameOver: boolean;
 }
 
+/** 三连 Miss：把 frame 置为对手胜（供 updateMissCounts 与手动 Miss 复用） */
+function forfeitOnThirdMiss(frameAfter: Frame, offender: PlayerIndex): Frame {
+  const f = cloneFrame(frameAfter);
+  f.over = true;
+  f.phase = 'over';
+  f.winner = otherPlayer(offender);
+  return f;
+}
+
 /**
  * 连续 Miss 计数与三连判负（对应 legacy onShotSettled 中的 Miss 段）：
  * · 空杆 + 出杆前有直线通路 → offender 计数 +1；
  * · 第三次 Miss → 本局结束，对手（1 - offender）胜；
  * · 碰到球（firstContact 非空）→ offender 的连续计数清零。
+ * T7：第 6 个参数 manual 为 true 时按“手动判 Miss”计数（判据 isManualMissEligible：未先碰到 ball on，
+ * 不受直线通路限制）；省略时仍是原来的机械判定 isMissShot，向后兼容。
  * 不修改传入的 frame 与 missCounts；未判负时原样返回 frameAfter。
  */
 export function updateMissCounts(
@@ -427,18 +533,15 @@ export function updateMissCounts(
   res: ShotResult | null | undefined,
   layout: readonly BallPosition[] | null | undefined,
   missCounts: readonly [number, number],
+  manual = false,
 ): MissOutcome {
   const offender = frameBefore.turn;
   const counts: [number, number] = [missCounts[0] || 0, missCounts[1] || 0];
-  const miss = isMissShot(frameBefore, res, layout);
+  const miss = manual ? isManualMissEligible(frameBefore, res, layout) : isMissShot(frameBefore, res, layout);
   if (miss) {
     counts[offender] = (counts[offender] || 0) + 1;
     if (counts[offender] >= 3) {
-      const f = cloneFrame(frameAfter);
-      f.over = true;
-      f.phase = 'over';
-      f.winner = otherPlayer(offender);
-      return { frame: f, missCounts: counts, miss, frameOver: true };
+      return { frame: forfeitOnThirdMiss(frameAfter, offender), missCounts: counts, miss, frameOver: true };
     }
   } else if (res && res.firstContact) {
     counts[offender] = 0;                    // 碰到了球，连击计数归零
@@ -447,8 +550,114 @@ export function updateMissCounts(
 }
 
 /**
+ * 手动判 Miss 的适用条件（T7）。依据 WPBSA Section 3 Rule 14（Foul and a Miss）：
+ * 裁判认为出杆方没有尽最大努力先碰到 ball on 时，可判 Foul and a Miss。
+ * 机械 Miss（isMissShot）只覆盖「空杆 + 本来有直线通路」；实际比赛里即使本来就被做成了斯诺克
+ * （没有直线通路），出杆方没碰到 ball on（空杆或先碰错球）时，对手/裁判仍可手动判 Miss。
+ * 这里给出的纯数据条件：
+ *   · 本局未结束，且这一杆是合法输入；
+ *   · 出杆方没有先碰到任何 ball on（firstContact 为空或不是 isOn 的球）；
+ *   · 若母球贴着目标球（touching ball），把母球打走视为已碰到目标球 → 不可判 Miss。
+ * 不算“未触碰 ball on”的情形：已按机械规则判 Miss 的也算（调用方可以照常判）。
+ */
+export function isManualMissEligible(
+  frameBefore: Frame,
+  res: ShotResult | null | undefined,
+  layout?: readonly BallPosition[] | null,
+): boolean {
+  if (!res || frameBefore.over || frameBefore.phase === 'over') return false;
+  const first = res.firstContact || null;
+  if (first && isOn(frameBefore, first)) return false;
+  if (!first && touchingBallOn(layout, frameBefore)) return false;
+  return true;
+}
+
+export interface MissChoices {
+  /** 「自己打」：合法进球后由对手接手，frame 已是犯规结算后的结果（换手、罚分、手中球/目标球） */
+  playOn: Frame;
+  /** 「让他从原位重打」：只还原 frame（罚分保留，由 offender 重打）；台面球位由调用方用出杆前快照还原 */
+  replay: Frame;
+}
+
+export interface ManualMissOutcome extends RuleOutcome {
+  /** 这一杆是否符合手动判 Miss 的条件 */
+  eligible: boolean;
+  /** 是否实际判了 Miss（符合条件且这一杆不合法/未碰到目标球 → 判 Miss） */
+  miss: boolean;
+  /** 被判 Miss 的出杆方（出杆前的 turn） */
+  offender: PlayerIndex;
+  /** 调用方传入 missCounts 时返回更新后的连 Miss 计数；否则为 null */
+  missCounts: [number, number] | null;
+  /** 是否因三连 Miss 判负（或本局原本已结束） */
+  frameOver: boolean;
+  /** Miss 判定后的选择数据（仅 when miss && !frameOver 提供） */
+  choice: MissChoices | null;
+}
+
+/**
+ * 手动判 Miss（T7）：把这一杆按「Foul and a Miss」结算。
+ *   1. 用 applyShotResult 得到犯规结算（罚分、换手、重摆等）；
+ *   2. 若 isManualMissEligible 为真，则这一杆判 Miss，追加一条 { type:'miss' } 事件；
+ *   3. 若传入 opts.missCounts，则沿用 updateMissCounts(..., manual=true) 累加连 Miss，
+ *      第三次 Miss → 本局结束、对手胜；
+ *   4. 返回「从原位重打」/「自己打」两种选择的 frame（choice），
+ *      「从原位重打」复用 replayFrameAfterMiss。
+ * 不符合条件时原样按普通犯规（或普通击球）返回，eligible=false、miss=false。
+ * 不修改入参 frame。
+ */
+export function applyManualMiss(
+  frame: Frame,
+  res: ShotResult | null | undefined,
+  layout?: readonly BallPosition[] | null,
+  opts?: { missCounts?: readonly [number, number] },
+): ManualMissOutcome {
+  const before = cloneFrame(frame);
+  const offender = before.turn;
+  const base = applyShotResult(before, res, layout);
+  const eligible = isManualMissEligible(before, res, layout);
+  const events = base.events.slice();
+  let outFrame = base.frame;
+  let missCounts: [number, number] | null = null;
+  let frameOver = outFrame.over;
+
+  // 本局已结束（含这一杆把黑球打完）时不能判 Miss
+  if (!eligible) {
+    return { frame: outFrame, events, eligible: false, miss: false, offender, missCounts, frameOver, choice: null };
+  }
+
+  // 判 Miss：追加 miss 事件（放在犯规事件之后、frameOver 之前 —— 顺序对调用方只是可读性）
+  const missEvIndex = events.findIndex(e => e.type === 'frameOver');
+  let count = 0;
+  if (opts && opts.missCounts) {
+    const m = updateMissCounts(before, outFrame, res, layout, opts.missCounts, true);
+    outFrame = m.frame;
+    missCounts = m.missCounts;
+    frameOver = m.frameOver;
+    count = m.missCounts[offender] || 0;
+  }
+  const missEvent: MissEvent = {
+    type: 'miss', by: offender, player: otherPlayer(offender), count, manual: true,
+  };
+  // 有 frameOver 事件时插在它前面，保持「局终事件在最后」的既有顺序
+  if (missEvIndex >= 0) events.splice(missEvIndex, 0, missEvent);
+  else events.push(missEvent);
+
+  if (frameOver && !events.some(e => e.type === 'frameOver')) {
+    events.push({ type: 'frameOver', winner: otherPlayer(offender) });
+  }
+
+  const choice: MissChoices | null = frameOver ? null : {
+    playOn: cloneFrame(outFrame),
+    replay: replayFrameAfterMiss(before, outFrame, offender),
+  };
+  return { frame: outFrame, events, eligible: true, miss: true, offender, missCounts, frameOver, choice };
+}
+
+/**
  * 对手选择“让他重打”：frame 回到出杆前，但本杆罚分保留、由 offender 重打。
  * （台面球位还原属于会话层；这里只还原 frame。）
+ * T7：按 WPBSA Section 3 Rule 12（Snookered After a Foul），被要求重打的球员「不再获得自由球」，
+ * 所以自由球状态与申报一并清除，即使快照上原本带着 freeBall。
  */
 export function replayFrameAfterMiss(
   snapshotFrame: Frame,
@@ -460,6 +669,7 @@ export function replayFrameAfterMiss(
   f.turn = offender;
   f.handInHand = false;
   f.freeBall = false;
+  f.freeBallNominee = null;
   f.players.forEach((p, i) => { p.score = scores[i]; p.break = 0; });
   return f;
 }
@@ -479,10 +689,12 @@ export function concede(frame: Frame): Frame | null {
    res:   物理层产出的 ShotResult（见 SPEC 的“核心接缝”）
    layout: 可选，出杆前的球位 [{ id, x, z, onTable }]。没有它就不判贴球与手中球方向。 */
 
-/** 把 ShotResult 归一化成裁判事实，把物理层的五个字段都读进来。
+/** 把 ShotResult 归一化成裁判事实，把物理层的字段都读进来。
     · firstContact / potted / offTable / finalPositions 直接参与判罚；
     · cushionContacts 是 ShotResult 契约的一部分，一并读入；斯诺克没有“碰球后必须吃库”
-      的条款（那是美式规则），所以它不参与判罚（T7 的推杆/连击另走物理事件）。 */
+      的条款（那是美式规则），所以它不参与判罚；
+    · foulHints（T7，可选）与 events 里的 doubleHit / pushStroke 事件用于推杆/连击判罚；
+      旧 ShotResult 没有这些字段时按“没有推杆/连击”处理（向后兼容）。 */
 interface ShotFacts {
   first: string | null;
   cuePotted: boolean;
@@ -490,7 +702,24 @@ interface ShotFacts {
   offTable: string[];
   finalPositions: Record<string, Vec2> | null;
   cushionContacts: string[];
+  foulHints: FoulHint[];
 }
+
+/** 从 res.foulHints 与 res.events 中收集推杆 / 连击提示（去重、保持 doubleHit → pushStroke 的稳定顺序） */
+function foulHintsOf(res: ShotResult | null | undefined): FoulHint[] {
+  const out: FoulHint[] = [];
+  const add = (h: unknown): void => {
+    if ((h === 'doubleHit' || h === 'pushStroke') && !out.includes(h)) out.push(h);
+  };
+  for (const h of res?.foulHints || []) add(h);
+  for (const ev of res?.events || []) if (ev && typeof ev.kind === 'string') add(ev.kind);
+  return out;
+}
+
+const FOUL_HINT_LABEL: Readonly<Record<FoulHint, string>> = Object.freeze({
+  doubleHit: '连击（杆头二次碰母球）',
+  pushStroke: '推杆（杆头推着母球走）',
+});
 
 function shotFacts(res: ShotResult | null | undefined): ShotFacts {
   const pottedIn: string[] = (res?.potted || []).slice();
@@ -501,6 +730,7 @@ function shotFacts(res: ShotResult | null | undefined): ShotFacts {
     offTable: (res?.offTable || []).slice(),
     finalPositions: res?.finalPositions || null,
     cushionContacts: (res?.cushionContacts || []).slice(),
+    foulHints: foulHintsOf(res),
   };
 }
 
@@ -517,6 +747,47 @@ function foulPenalty(
   return penalty;
 }
 
+/** 记一颗彩球待重摆（去重 + 事件） */
+function markRespot(f: Frame, events: RuleEvent[], kind: string): void {
+  if (!kind) return;
+  if (f.pendingRespot.includes(kind)) return;
+  f.pendingRespot.push(kind);
+  events.push({ type: 'respot', ballId: kind });
+}
+
+/**
+ * 清彩阶段一颗彩球合法进袋后的推进：从 coloursOn 移除，决定下一颗或局终。
+ * 黑球决胜（WPBSA Section 3 Rule 4）：最后一颗黑球落袋后若双方比分相等，
+ * 重摆黑球、对手手中球、下一杆得分或犯规即结束本局（respottedBlack = true）。
+ */
+function advanceColoursAfterPot(
+  f: Frame,
+  from: PlayerIndex,
+  pottedKind: ColourName,
+  events: RuleEvent[],
+): void {
+  f.coloursOn = f.coloursOn.filter(c => c !== pottedKind);
+  f.ballOn = lowestColourOn(f);
+  if (f.ballOn) return;
+  if (!f.respottedBlack && f.players[0].score === f.players[1].score) {
+    f.phase = 'colours';
+    f.coloursOn = ['black'];
+    f.ballOn = 'black';
+    f.respottedBlack = true;
+    f.handInHand = true;
+    f.turn = otherPlayer(from);
+    markRespot(f, events, 'black');
+    events.push({ type: 'turn', player: f.turn });
+    events.push({ type: 'handInHand', player: f.turn });
+    events.push({ type: 'respottedBlack', player: f.turn });
+    return;
+  }
+  f.phase = 'over';
+  f.over = true;
+  f.winner = from;
+  events.push({ type: 'frameOver', winner: from });
+}
+
 export function applyShotResult(
   frame: Frame,
   res: ShotResult | null | undefined,
@@ -528,25 +799,32 @@ export function applyShotResult(
   const me = f.players[f.turn];
   const you = f.players[otherPlayer(f.turn)];
 
-  const { first, cuePotted, balls, offTable, finalPositions } = shotFacts(res);
+  const { first, cuePotted, balls, offTable, finalPositions, foulHints } = shotFacts(res);
 
   const wasHandInHand = f.handInHand;
-  const touching = touchingBallOn(layout, f);          // 开杆前母球是否贴目标球
+  // 贴球（T7，WPBSA Section 3 Rule 8）：区分贴的是目标球（on）还是非目标球（off）
+  const touch = touchingBalls(layout, f);
+  const touchingOn = touch.on[0] || null;
+  const movedTouchingOn = !!touchingOn && first === touchingOn;
+  const movedTouchingOff = touch.off.find(id => first === id) || null;
 
-  /* 贴球规则（WPBSA）：母球贴着目标球时，**把母球打走就算已经碰到那颗球** ——
-     即使此后什么都没碰到也不算空杆/ Miss；但若推动了那颗球就是犯规。
-     所以下面判定“有没有碰到球”时，要先把贴球当成已接触。 */
-  const movedTouching = !!touching && first === touching;
-  const effectiveFirst = first || (touching ? touching : null);
+  /* 贴目标球：把母球打走（不推动它）即视为已先碰到那颗目标球 —— 即使此后什么都没碰到也不算空杆；
+     推动它就是推杆犯规（WPBSA Section 3 Rule 8 / Rule 14）。
+     贴非目标球：不算已碰到目标球；把母球打走并先碰到目标球才合法，推动相贴的非目标球即推杆犯规。 */
+  const effectiveFirst = first || touchingOn;
   f.handInHand = false;                                 // 手中球只管一杆
   // 注意：f.freeBall 不能在这里清 —— 它管的就是**这一杆**，清得太早就白给了。
+  const wasFreeBall = f.freeBall;
+  const nominee = nomineeOf(f);                         // 已申报的自由球（彩球 id）或 null
 
   /* ── 1. 判犯规 ── */
   let reason: string | null = null;
 
   if (cuePotted) reason = '母球落袋';
   else if (offTable.length) reason = `${labelOf(offTable[0])}掉出台面`;
-  else if (movedTouching) reason = `贴球时推动了${labelOf(touching)}`;
+  else if (movedTouchingOn) reason = `贴球时推动了${labelOf(touchingOn)}`;
+  else if (movedTouchingOff) reason = `贴球时推动了${labelOf(movedTouchingOff)}（贴的不是目标球）`;
+  else if (foulHints.length) reason = FOUL_HINT_LABEL[foulHints[0]];
   else if (!effectiveFirst) reason = '空杆：没碰到任何球';
   else if (wasHandInHand && layout && first) {
     const fb = layout.find(b => b.id === first);
@@ -564,21 +842,28 @@ export function applyShotResult(
   }
 
   if (reason) {
-    const penalty = foulPenalty(f, effectiveFirst, balls, offTable);
+    let penalty = foulPenalty(f, effectiveFirst, balls, offTable);
+    // 自由球申报的彩球若参与犯规（先碰错的不是指定球/真 ball on，或进袋），按它的分值罚
+    // （WPBSA Section 3 Rule 12：罚分取 ball on、涉及球或 4 分中最高者）
+    if (wasFreeBall && nominee) {
+      const involved = [effectiveFirst, ...balls, ...offTable]
+        .filter(id => !!id && ballKind(id) === nominee)
+        .map(id => valueOf(id));
+      if (involved.length) penalty = Math.max(penalty, ...involved);
+    }
 
     you.score += penalty;
     me.break = 0;
     f.turn = otherPlayer(f.turn);
     f.handInHand = cuePotted || offTable.includes('cue');
+    f.freeBall = false;                                 // 本杆自由球结束，申报一并作废
+    f.freeBallNominee = null;
 
     // 犯规那杆打进的球不得分：红球留在袋里，彩球摆回
     for (const id of balls) {
       const k = ballKind(id);
       if (k === 'red') f.redsLeft = Math.max(0, f.redsLeft - 1);
-      else if (k && !f.pendingRespot.includes(k)) {
-        f.pendingRespot.push(k);
-        events.push({ type: 'respot', ballId: k });
-      }
+      else if (k) markRespot(f, events, k);
     }
 
     // 击飞出台的球（WPBSA 规则 7 / 3(i)）：
@@ -590,19 +875,23 @@ export function applyShotResult(
       if (!k) continue;
       if (k === 'cue') { f.handInHand = true; continue; }
       if (k === 'red') f.redsLeft = Math.max(0, f.redsLeft - 1);
-      else if (!f.pendingRespot.includes(k)) {
-        f.pendingRespot.push(k);
-        events.push({ type: 'respot', ballId: k });
-      }
+      else markRespot(f, events, k);
     }
 
     events.unshift({ type: 'foul', by: from, player: f.turn, points: penalty, reason });
-    events.push({ type: 'turn', player: f.turn });
-    if (f.handInHand) events.push({ type: 'handInHand', player: f.turn });
     resetBallOn(f);
 
+    // 黑球决胜（T7）：重摆黑球阶段一旦犯规，对手得分并直接赢下本局（WPBSA Section 3 Rule 4）
+    if (f.respottedBlack) {
+      f.over = true;
+      f.phase = 'over';
+      f.winner = f.turn;
+      events.push({ type: 'turn', player: f.turn });
+      events.push({ type: 'frameOver', winner: f.turn });
+      return { frame: f, events };
+    }
+
     // 自由球：犯规后母球被完全遮挡、且手里也没有球
-    f.freeBall = false;
     const cueFinal = !cuePotted && finalPositions ? finalPositions.cue : null;
     if (cueFinal && finalPositions) {
       const fp = finalPositions;
@@ -614,6 +903,21 @@ export function applyShotResult(
         events.push({ type: 'freeBall', player: f.turn });
       }
     }
+
+    // 黑球决胜（T7）：最后一颗黑球犯规后比分相等 → 重摆黑球，由对手手中球开始（WPBSA Section 3 Rule 4）
+    if (!f.freeBall && f.phase === 'colours' && f.ballOn === 'black'
+      && f.coloursOn.length === 1 && f.players[0].score === f.players[1].score) {
+      f.respottedBlack = true;
+      f.handInHand = true;
+      markRespot(f, events, 'black');
+      events.push({ type: 'turn', player: f.turn });
+      events.push({ type: 'handInHand', player: f.turn });
+      events.push({ type: 'respottedBlack', player: f.turn });
+      return { frame: f, events };
+    }
+
+    events.push({ type: 'turn', player: f.turn });
+    if (f.handInHand) events.push({ type: 'handInHand', player: f.turn });
     return { frame: f, events };
   }
 
@@ -622,28 +926,70 @@ export function applyShotResult(
     me.break = 0;
     f.turn = otherPlayer(f.turn);
     f.freeBall = false;
+    f.freeBallNominee = null;
     events.push({ type: 'turn', player: f.turn });
     resetBallOn(f);
     return { frame: f, events };
   }
 
-  /* ── 3. 合法进球（含自由球）── */
-  const wasFreeBall = f.freeBall;
+  /* ── 3. 合法进球（含自由球申报）──
+     依据 WPBSA Section 3 Rule 12（Snookered After a Foul）： */
+  if (wasFreeBall && nominee) {
+    const nk = nominee as ColourName;
+    const redsPottedN = balls.filter(id => ballKind(id) === 'red').length;
+    let scored = 0;
+
+    if (f.ballOn === 'red') {
+      // 红球阶段：指定彩球当红球打，进袋按红球计 1 分并摆回；红球与指定球同时进袋各计 1 分
+      scored = balls.length;
+      me.score += scored;
+      me.break += scored;
+      events.push({ type: 'pot', player: from, potted: balls.slice(), points: scored, freeBall: true });
+      if (balls.some(id => ballKind(id) === nk)) markRespot(f, events, nk);
+      f.redsLeft = Math.max(0, f.redsLeft - redsPottedN);   // 红球离台，计数跟着减
+      f.ballOn = 'colour';
+    } else if (f.ballOn === 'colour') {
+      // 红后任意彩（理论上只由手工 frame 进入）：各彩球按自身分值计，进袋彩球全部摆回
+      scored = balls.reduce((sum, id) => sum + valueOf(id), 0);
+      me.score += scored;
+      me.break += scored;
+      events.push({ type: 'pot', player: from, potted: balls.slice(), points: scored, freeBall: true });
+      for (const id of balls) {
+        const k = ballKind(id);
+        if (k && k !== 'red') markRespot(f, events, k);
+      }
+      if (f.redsLeft > 0) f.ballOn = 'red';
+      else resetBallOn(f);
+    } else {
+      // 清彩阶段：指定球进袋按真正的 ball on 分值计分并摆回；真 ball on 进袋有效并从序列移除；
+      // 两者同时进袋只计真 ball on 一次的分值，指定球摆回。
+      const realOn = f.ballOn as ColourName;
+      const realPotted = balls.some(id => ballKind(id) === realOn);
+      const nomineePotted = balls.some(id => ballKind(id) === nk);
+      scored = BALL_VALUE[realOn];
+      me.score += scored;
+      me.break += scored;
+      events.push({ type: 'pot', player: from, potted: balls.slice(), points: scored, freeBall: true });
+      if (nomineePotted) markRespot(f, events, nk);
+      if (realPotted) advanceColoursAfterPot(f, from, realOn, events);
+    }
+    f.freeBall = false;
+    f.freeBallNominee = null;
+    return { frame: f, events };
+  }
+
   const scored = balls.reduce((sum, id) => sum + (wasFreeBall ? onValueForFoul(f, id) : valueOf(id)), 0);
   me.score += scored;
   me.break += scored;
   events.push({ type: 'pot', player: from, potted: balls.slice(), points: scored, freeBall: wasFreeBall });
 
   if (wasFreeBall) {
-    // 自由球：按目标球计分；若打进的彩球不是真正的目标球，摆回去
+    // 未申报的自由球：维持旧行为（任何球都算目标球、按 ball on 计分）
     const realOn = f.ballOn === 'colour' ? null : f.ballOn;
     for (const id of balls) {
       const k = ballKind(id);
       if (k !== 'red' && k !== realOn) {
-        if (k && !f.pendingRespot.includes(k)) {
-          f.pendingRespot.push(k);
-          events.push({ type: 'respot', ballId: k });
-        }
+        if (k) markRespot(f, events, k);
       }
     }
     // 打进的红球照样离台，计数必须跟着走，否则台面红球数与 redsLeft 会漂移
@@ -658,18 +1004,10 @@ export function applyShotResult(
       // 清彩阶段：只有**真正的目标球**被进袋才从序列里移除；
       // 自由球打进的别颗球已经摆回，球 on 保持不变。
       const realPotted = balls.some(id => ballKind(id) === f.ballOn);
-      if (realPotted) {
-        f.coloursOn = f.coloursOn.filter(c => c !== f.ballOn);
-        f.ballOn = lowestColourOn(f);
-        if (!f.ballOn) {
-          f.phase = 'over';
-          f.over = true;
-          f.winner = from;
-          events.push({ type: 'frameOver', winner: from });
-        }
-      }
+      if (realPotted) advanceColoursAfterPot(f, from, f.ballOn as ColourName, events);
     }
     f.freeBall = false;
+    f.freeBallNominee = null;
     return { frame: f, events };
   }
 
@@ -683,26 +1021,19 @@ export function applyShotResult(
     for (const id of coloursPotted) {               // 彩球摆回
       const k = ballKind(id);
       if (!k) continue;
-      if (!f.pendingRespot.includes(k)) f.pendingRespot.push(k);
-      events.push({ type: 'respot', ballId: k });
+      markRespot(f, events, k);
     }
     if (f.redsLeft > 0) f.ballOn = 'red';
     else resetBallOn(f);                           // 最后一颗红后面那颗彩球 → 进清彩
   } else {
-    for (const id of coloursPotted) {               // 清彩阶段打进的球不再摆回
-      const k = ballKind(id);
-      if (!k) continue;
-      f.coloursOn = f.coloursOn.filter(c => c !== k);
-    }
-    f.ballOn = lowestColourOn(f);
-    if (!f.ballOn) {
-      f.phase = 'over';
-      f.over = true;
-      f.winner = from;
-      events.push({ type: 'frameOver', winner: from });
+    // 清彩阶段：合法进袋的只能是 ball on；打进后继续打下一颗，不换手（由上面 branch 外的 turn 不变保证）
+    const onKind = f.ballOn as ColourName;
+    if (coloursPotted.some(id => ballKind(id) === onKind)) {
+      advanceColoursAfterPot(f, from, onKind, events);
     }
   }
 
   f.freeBall = false;
+  f.freeBallNominee = null;
   return { frame: f, events };
 }

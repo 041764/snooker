@@ -109,7 +109,32 @@ export interface ShotEvent {
   id?: string;
   pocket?: string;
   power?: number;
+  /** 非碰撞类事件（如推杆/连击启发式）的说明文字 */
+  note?: string;
 }
+
+/** 推杆 / 连击的犯规提示（T7）。物理层给出 hint，裁判层负责判罚。 */
+export type FoulHint = 'doubleHit' | 'pushStroke';
+
+/* ── 推杆 / 连击的启发式阈值（T7） ──
+   物理层是一次性积分、杆头不是实体，无法模拟“杆头追上母球”或“杆头压着母球走”。
+   因此这里用「出杆输入 + 首次碰球的几何」做可解释的启发式，只在 simulateShot 产出
+   hint 与 ShotEvent（kind: 'doubleHit' / 'pushStroke'），不改变任何既有物理数值与轨迹：
+   · doubleHit（连击）：大力 + 高杆（spin.y 正向，杆头继续前送）+ 母球在很短的行程内
+     就撞到第一颗球（≤ doubleHitMaxDist 个球径）→ 母球被近球弹回/停住时，仍在前送的
+     杆头会在极短时间内再次碰到母球（WPBSA Section 3 Rule 14 的推杆/连击犯规）。
+   · pushStroke（推杆）：满力 + 抬杆 ≥ pushMinElevation 度 + 母球在 ≤ pushMaxDist 个球径
+     内就碰上球 → 杆头朝下压着母球送出，母球被推着撞向近球，构成推杆。
+   已知局限：这是启发式，不是真实杆头动力学；不区分“恰好贴着”的合法轻推与犯规推杆，
+   也不覆盖杆头在袋口/库边附近二次碰球等场景。阈值集中在此，便于人工调参。 */
+export const FOUL_HINT = Object.freeze({
+  doubleHitMinPower: 0.75,
+  doubleHitMinFollow: 0.5,
+  doubleHitMaxDist: 1.5,        // × 球径（mm）
+  pushMinPower: 0.85,
+  pushMinElevation: 35,         // 度
+  pushMaxDist: 1.0,             // × 球径（mm）
+});
 
 export interface ShotInfo {
   firstContact: string | null;
@@ -138,6 +163,8 @@ export interface ShotResult {
   pocketOf: Record<string, string>;
   events: ShotEvent[];
   track: ShotTrack;
+  /** 推杆 / 连击的犯规提示（T7，可选；旧 ShotResult 可以没有这个字段） */
+  foulHints?: FoulHint[];
 }
 
 const CLAMP = (v: number, lo: number, hi: number): number => Math.min(hi, Math.max(lo, v));
@@ -433,6 +460,14 @@ export function simulateShot(layout: BallLayout[], shot?: Shot | null, opts?: Si
   const speed0 = cue ? strikeCue(cue, shotIn) : 0;
   if (speed0 > 0) emit('strike', 0, speed0, { power: shotIn.power || 0 });
 
+  // 推杆 / 连击启发式的输入量（只读，不改物理状态）
+  const cueStart = cue ? { x: cue.x, z: cue.z } : null;
+  const hintPower = CLAMP(shotIn.power == null ? 0 : shotIn.power, 0, 1);
+  const hintElev = CLAMP(shotIn.elevation || 0, 0, 60);
+  const hintFollow = CLAMP(shotIn.spin && shotIn.spin.y != null ? shotIn.spin.y : 0, -1, 1);
+  const foulHints: FoulHint[] = [];
+  let firstHitRecorded = false;
+
   const data: number[] = [];
   const pushFrame = (): void => { for (const b of bodies) data.push(b.x, b.z); };
   pushFrame();
@@ -458,6 +493,25 @@ export function simulateShot(layout: BallLayout[], shot?: Shot | null, opts?: Si
         if (!a.onTable) continue;
         for (let j = i + 1; j < n; j++) {
           if (bodies[j].onTable) resolveBallPair(a, bodies[j], info);
+        }
+      }
+
+      // 首次碰球时记录母球行程，做推杆 / 连击的启发式判定（见 FOUL_HINT 注释）。
+      // 在首次碰球的同一子步内发事件，保证事件时间仍然单调不减。
+      if (!firstHitRecorded && info.firstContact !== null && cue && cueStart) {
+        firstHitRecorded = true;
+        const d0 = Math.hypot(cue.x - cueStart.x, cue.z - cueStart.z);
+        if (hintPower >= FOUL_HINT.doubleHitMinPower
+          && hintFollow >= FOUL_HINT.doubleHitMinFollow
+          && d0 <= FOUL_HINT.doubleHitMaxDist * T.ballDiameter) {
+          foulHints.push('doubleHit');
+          emit('doubleHit', info.t, speed0, { note: '启发式：大力高杆 + 近距首碰，杆头二次触球' });
+        }
+        if (hintPower >= FOUL_HINT.pushMinPower
+          && hintElev >= FOUL_HINT.pushMinElevation
+          && d0 <= FOUL_HINT.pushMaxDist * T.ballDiameter) {
+          foulHints.push('pushStroke');
+          emit('pushStroke', info.t, speed0, { note: '启发式：满力大抬杆 + 近距首碰，杆头推着母球走' });
         }
       }
 
@@ -506,5 +560,6 @@ export function simulateShot(layout: BallLayout[], shot?: Shot | null, opts?: Si
     pocketOf: Object.fromEntries(bodies.filter(b => b.pocket).map(b => [b.id, b.pocket as string])),
     events: info.events,
     track: { frameMs, ids: bodies.map(b => b.id), data: Float32Array.from(data) },
+    foulHints,
   };
 }
