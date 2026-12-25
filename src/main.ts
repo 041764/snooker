@@ -3,7 +3,7 @@
    旧版的 `?test` 页面内套件已退役，测试改由 Vitest（npm test）承担。 */
 
 import './styles/hud.css';
-import { aim, charge, PULL } from './view/rig';
+import { aim, charge, orbit, PULL, view } from './view/rig';
 import {
   createStage,
   finishCamera,
@@ -20,7 +20,8 @@ import { updateAids } from './view/aids';
 import { aimGuide } from './core/preview';
 import { PHYS } from './core/physics';
 import { aids, store } from './ui/store';
-import { bindInput } from './ui/input';
+import { bindInput, setViewWatcher } from './ui/input';
+import { bindControls } from './ui/controls';
 import { legalTargetIds, selectedTarget } from './ui/aim';
 import { createMap2DHost, drawMapFrame, hideShotScore } from './ui/scorecard';
 import {
@@ -272,8 +273,21 @@ function boot(): void {
     editor.open();
   };
 
+  /* ═══ T5：新 HUD 控件（顶栏视角 / 力度尺 / 仰角 / 微调条 / 瞄准辅助下拉 / 球桌设置 / 全屏 / 击球）═══ */
+  const controls = bindControls(stage, {
+    onPowerAdjusted(v: number): void { hooksPowerAdjusted(v); },
+    enableAudio: () => {},
+  });
+  function hooksPowerAdjusted(_v: number): void {
+    tut.powerAdjusted = true;
+  }
+  setViewWatcher(() => controls.sync());
+
   const input = bindInput(stage, {
     toggleMap,
+    menuShown: () => controls.menuShown(),
+    closeMenu: () => controls.closeMenu(),
+    onPowerPreset: () => controls.sync(),
     toggleDrills: openDrills,
     toggleEditor: openEditor,
     overlayOpen: () => panel.visible || editor.visible || tut.active,
@@ -309,7 +323,16 @@ function boot(): void {
   refreshAimUI();
   refreshNotice();
 
-  window.addEventListener('resize', () => resizeStage(stage, window.innerWidth, window.innerHeight));
+  // 台面最大化：canvas 占满视口（手机竖屏 100dvh，地址栏收起也不截断）
+  const doResize = (): void => { resizeStage(stage, window.innerWidth, window.innerHeight); };
+  window.addEventListener('resize', doResize);
+  window.addEventListener('orientationchange', () => setTimeout(doResize, 120));
+  doResize();
+
+  // body.touch：触屏设备（首次触摸也会补上），CSS 用来隐藏 hover 提示
+  if (typeof window !== 'undefined' && ('ontouchstart' in window || (navigator.maxTouchPoints || 0) > 0)) {
+    document.body.classList.add('touch');
+  }
 
   let firstFrame = true;
   let prevT = performance.now();
@@ -340,6 +363,8 @@ function boot(): void {
     }
     if (editor.visible) editor.draw();
 
+    const overlayUp = panel.visible || editor.visible || tut.active;
+    document.body.classList.toggle('overlay-on', overlayUp);
     const aiming = !play.active && !play.replay && !editor.visible && !panel.visible;
     const cue = cueBall();
     updateCue(
@@ -358,6 +383,9 @@ function boot(): void {
       spin: aim.spin,
       elevation: aim.elevation,
     });
+    // T5：放大镜取景框出现时，右下角控件上移让位；每帧同步新控件状态（内部有缓存比较，很便宜）
+    document.body.classList.toggle('mag-on', stage.aids.magnifier.visible);
+    controls.sync();
     const legalIds = legalTargetIds(STATE.game.frame, STATE.balls);
     const selId = selectedTarget(STATE.game.frame, STATE.balls)?.id ?? null;
     updateTargetRings(stage, STATE.balls, legalIds, selId);
@@ -386,7 +414,7 @@ function boot(): void {
       firstFrame = false;
       hideBoot();
       // 调试/验收用：在控制台读 window.__snooker 可看一帧的渲染统计（不参与逻辑）
-      (window as any).__snooker = { stage, frameStats: () => frameStats(stage) };
+      (window as any).__snooker = { stage, frameStats: () => frameStats(stage), aim, view, orbit, aids };
     }
   });
 }
