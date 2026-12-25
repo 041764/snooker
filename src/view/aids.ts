@@ -26,6 +26,7 @@ import {
 } from '../core/preview';
 import type { AimGuide, PreviewShot } from '../core/preview';
 import { m } from './units';
+import { makeLineTexture } from './textures';
 
 export { AID_LEVELS };
 
@@ -42,13 +43,23 @@ const flatTorus = (radiusMm: number, tubeMm: number, color: number, opacity: num
   return mesh;
 };
 
+let lineTex: any = null;
+/** 带描边的管状线：用径向渐变贴图做「亮芯 + 深色边」，在亮/暗台呢上都读得出 */
 const lineMesh = (color: number): any => {
-  const mesh = new THREE.Mesh(
-    new THREE.CylinderGeometry(m(1.1), m(1.1), 1, 8, 1, true),
-    new THREE.MeshBasicMaterial({ color }),
-  );
+  if (!lineTex) lineTex = makeLineTexture();
+  const geo = new THREE.CylinderGeometry(m(2.3), m(2.3), 1, 8, 1, true);
+  // 圆柱 UV：u 绕圆周，v 沿长度；翻转使贴图亮芯在圆周中央
+  const uv = geo.attributes.uv;
+  for (let i = 0; i < uv.count; i++) uv.setX(i, 1 - uv.getX(i));
+  uv.needsUpdate = true;
+  const mat = new THREE.MeshBasicMaterial({
+    color, map: lineTex, transparent: true, depthWrite: false,
+    polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3,
+  });
+  const mesh = new THREE.Mesh(geo, mat);
   mesh.visible = false;
   mesh.frustumCulled = false;
+  mesh.renderOrder = 6;
   return mesh;
 };
 
@@ -130,10 +141,10 @@ export function updateAimLinesInto(group: AimLineGroup, guide: AimGuide | null, 
   const shotDx = guide.shot.dist / Math.max(1, Math.hypot(guide.shotDir.x, guide.shotDir.z));
 
   placeLine(group.axis,
-    { x: ax, y: ya, z: az },
+    { x: ax + m(guide.aimDir.x * BALL_R), y: ya, z: az + m(guide.aimDir.z * BALL_R) },
     { x: ax + m(guide.aimDir.x * aimDx), y: ya, z: az + m(guide.aimDir.z * aimDx) });
   placeLine(group.shot,
-    { x: ax, y: ys, z: az },
+    { x: ax + m(guide.shotDir.x * BALL_R), y: ys, z: az + m(guide.shotDir.z * BALL_R) },
     { x: ax + m(guide.shotDir.x * shotDx), y: ys, z: az + m(guide.shotDir.z * shotDx) });
 
   const showGhost = level >= GHOST_LEVEL && !!guide.ghost && !!guide.targetPos && !!guide.depart;
