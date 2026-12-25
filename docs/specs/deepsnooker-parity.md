@@ -116,7 +116,7 @@
 - [x] **T8 训练球形库 + 新手教程 + 手动摆球** — 验收：`npm test -- tests/drills.test.ts` 全绿；`npm run preview` 手动走完教程与摆球（选中、拖动、添加、删除、应用/取消）
       依赖：T6、T7
       触及：`src/core/drills.ts`、`src/ui/*`、`src/view/*`、`tests/drills.test.ts`
-- [ ] **T9 AI 四档** — 验收：`npm test -- tests/ai.test.ts` 全绿；职业档 10 局中位数 ≥ 50（在 `npm run bench:ai` 输出中）
+- [x] **T9 AI 四档** — 验收：`npm test -- tests/ai.test.ts` 全绿；职业档 10 局中位数 ≥ 50（在 `npm run bench:ai` 输出中）
       依赖：T7
       触及：`src/core/ai.ts`、`scripts/bench-ai.ts`、`tests/ai.test.ts`
 - [ ] **T10 房间状态归约与同步协议** — 验收：`npm test -- tests/room.test.ts` 全绿（开局、出杆同步、罚分、重连、观战只读、断线恢复）
