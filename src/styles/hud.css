@@ -1,0 +1,217 @@
+/* 界面样式 —— 迁移自 legacy/snooker.html 内联 CSS（T3 原样保留；T4/T5 再重排） */
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; height: 100%; overflow: hidden; background: #04060a; color: #e8eef4;
+    font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
+  }
+  #scene { display: block; width: 100vw; height: 100vh; }
+  #hint {
+    position: fixed; left: 18px; bottom: 14px; font-size: 12px; letter-spacing: .04em;
+    color: #66757f; user-select: none; pointer-events: none;
+  }
+  #hint a { color: #7d909d; pointer-events: auto; }
+
+  /* 左下 HUD：塞盘 + 抬杆读数 */
+  #hud {
+    position: fixed; left: 18px; bottom: 48px; display: flex; align-items: center; gap: 12px;
+    user-select: none; z-index: 3;
+  }
+  #spinpad {
+    position: relative; width: 96px; height: 96px; border-radius: 50%;
+    background: radial-gradient(circle at 50% 38%, #f6f3e8, #d2cbb7 68%, #a49c88);
+    border: 2px solid #39434e;
+    box-shadow: 0 6px 18px rgba(0,0,0,.55), inset 0 0 0 1px rgba(255,255,255,.45);
+    cursor: crosshair; touch-action: none;
+  }
+  #spinpad::before, #spinpad::after { content: ''; position: absolute; background: rgba(28,38,48,.26); }
+  #spinpad::before { left: 50%; top: 7%; width: 1px; height: 86%; margin-left: -.5px; }
+  #spinpad::after { top: 50%; left: 7%; height: 1px; width: 86%; margin-top: -.5px; }
+  #spindot {
+    position: absolute; left: 50%; top: 50%; width: 13px; height: 13px; margin: -6.5px 0 0 -6.5px;
+    border-radius: 50%; background: #c8102e; box-shadow: 0 0 0 2px rgba(0,0,0,.3);
+    pointer-events: none;
+  }
+  #hudtext { font-size: 12px; line-height: 1.75; letter-spacing: .03em; color: #6f808d; }
+  #hudtext b { color: #ccd8e2; font-weight: 600; }
+
+  /* 计分条 */
+  #score {
+    position: fixed; left: 18px; top: 16px; display: flex; gap: 18px; align-items: baseline;
+    font-size: 12px; letter-spacing: .05em; color: #6f808d; user-select: none;
+    pointer-events: none; z-index: 3;
+  }
+  #score b { font-size: 20px; color: #e6eef6; font-weight: 600; font-variant-numeric: tabular-nums; }
+  #score .best b { color: #7bd8ff; }
+  #score .mode { color: #4d5d6a; }
+  #score .best b { color: #7bd8ff; }
+  #score .up { color: #cfe6f5; }
+  #score .up b { color: #7bd8ff; }
+  #score .stat { color: #4d5d6a; font-variant-numeric: tabular-nums; }
+
+  /* 通用二选一弹层（Miss 重打、认输确认） */
+  #prompt {
+    position: fixed; inset: 0; display: none; place-content: center; z-index: 9;
+    background: rgba(4,6,10,.72); backdrop-filter: blur(3px);
+  }
+  #prompt.show { display: grid; }
+  #prompt .panel {
+    min-width: 340px; max-width: 460px; padding: 22px 26px; border-radius: 12px;
+    background: #0d1319; border: 1px solid #26313c; box-shadow: 0 24px 60px rgba(0,0,0,.6);
+  }
+  #prompt h2 { margin: 0 0 6px; font-size: 15px; letter-spacing: .04em; color: #e6eef6; font-weight: 600; }
+  #prompt p { margin: 0 0 18px; font-size: 12.5px; line-height: 1.7; color: #7d8f9c; }
+  #prompt .btns { display: flex; gap: 10px; }
+  #prompt button {
+    flex: 1; padding: 9px 0; border-radius: 7px; font-size: 13px; cursor: pointer;
+    color: #cfd9e2; background: #18212a; border: 1px solid #2b3743; font-family: inherit;
+  }
+  #prompt button:hover { background: #202b36; color: #eaf2f9; }
+  #prompt button#pr-b { background: #1d3346; border-color: #2f5f80; color: #bfe4ff; }
+
+  #scorecard .fouls { margin-top: 14px; border-top: 1px solid #161e26; padding-top: 10px; }
+  #scorecard .foul {
+    font-size: 11.5px; line-height: 1.7; color: #7d6a5c;
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* 状态提示：手中球 / 自由球 / 贴球 */
+  #notice {
+    position: fixed; left: 18px; top: 52px; max-width: 60vw;
+    padding: 5px 11px; border-radius: 5px; font-size: 12px; letter-spacing: .03em;
+    color: #ffe2a8; background: rgba(46,36,14,.86); border: 1px solid #6a5620;
+    opacity: 0; transition: opacity .16s ease; pointer-events: none; z-index: 3;
+  }
+  #notice.show { opacity: 1; }
+
+  /* 力量条：和塞盘同高，从下往上长 */
+  #powerbar {
+    position: relative; width: 15px; height: 96px; border-radius: 4px;
+    background: rgba(120,150,175,.16); border: 1px solid #39434e; overflow: hidden;
+  }
+  #powerfill {
+    position: absolute; left: 0; right: 0; bottom: 0; height: 0%;
+    background: linear-gradient(0deg, #3fd08a 0%, #a6d84a 38%, #ffc14d 68%, #ff6b5a 100%);
+    background-size: 100% 94px; background-position: bottom;
+    transition: height .04s linear;
+  }
+  #powertick {
+    position: absolute; left: -3px; right: -3px; height: 2px; margin-bottom: -1px;
+    background: #e8f4ff; box-shadow: 0 0 4px rgba(0,0,0,.8); pointer-events: none;
+  }
+  #powerpct {
+    position: absolute; left: 0; right: 0; bottom: -17px; text-align: center;
+    font-size: 10px; color: #78899a; font-variant-numeric: tabular-nums;
+  }
+
+  /* 指针锁定后的准心（锁定状态下系统光标是隐藏的） */
+  #crosshair {
+    position: fixed; left: 50%; top: 50%; width: 7px; height: 7px; margin: -3.5px 0 0 -3.5px;
+    border-radius: 50%; background: rgba(240,246,252,.62);
+    box-shadow: 0 0 0 1px rgba(0,0,0,.55), 0 0 8px rgba(0,0,0,.6);
+    display: none; pointer-events: none; z-index: 6;
+  }
+  body.locked #crosshair { display: block; }
+  body.locked { cursor: none; }
+  /* 帮助浮层（? 键） */
+  #help {
+    position: fixed; inset: 0; display: none; place-content: center; z-index: 9;
+    background: rgba(4,6,10,.78); backdrop-filter: blur(3px);
+  }
+  #help.show { display: grid; }
+  #help .panel {
+    width: min(760px, 92vw); max-height: 86vh; overflow: auto;
+    padding: 22px 26px; border-radius: 12px;
+    background: #0d1319; border: 1px solid #26313c; box-shadow: 0 24px 60px rgba(0,0,0,.6);
+  }
+  #help h2 { margin: 0 0 14px; font-size: 14px; letter-spacing: .14em; color: #8ea3b4; font-weight: 600; }
+  #help h3 { margin: 16px 0 6px; font-size: 12px; letter-spacing: .08em; color: #5f7181; font-weight: 600; }
+  #help dl { margin: 0; display: grid; grid-template-columns: max-content 1fr; gap: 4px 16px; font-size: 12.5px; }
+  #help dt { color: #cfe6f5; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  #help dd { margin: 0; color: #8b9dab; }
+  #help .close { margin-top: 18px; font-size: 11.5px; color: #4f5f6c; letter-spacing: .06em; }
+
+  /* 接触点放大镜的取景框（画面由 WebGL 画在同一个位置） */
+  #magframe {
+    position: fixed; right: 18px; bottom: 18px; width: 240px; height: 240px;
+    border: 1px solid #3a4753; border-radius: 6px; box-shadow: 0 0 0 1px rgba(0,0,0,.6);
+    display: none; pointer-events: none; z-index: 3;
+  }
+  #magframe.show { display: block; }
+  #magframe span {
+    position: absolute; left: 8px; top: 6px; font-size: 10.5px; letter-spacing: .08em;
+    color: #cfe6f5; text-shadow: 0 1px 3px rgba(0,0,0,.9);
+  }
+
+  /* 眼高标尺：0 = 台面，方便对比不同姿势趴得多低 */
+  #gauge {
+    position: fixed; right: 16px; top: 50%; transform: translateY(-50%);
+    width: 64px; height: 230px; z-index: 3; pointer-events: none;
+    font-size: 10px; letter-spacing: .04em; color: #62737f;
+  }
+  #gauge .track, #gauge .fill { position: absolute; right: 30px; width: 3px; border-radius: 2px; }
+  #gauge .track { top: 0; bottom: 0; background: rgba(120,150,175,.20); }
+  #gauge .fill { bottom: 0; background: linear-gradient(180deg, #7bd8ff, #2f88b8); }
+  #gauge .base, #gauge .head { position: absolute; right: 18px; width: 26px; height: 1px; }
+  #gauge .base { bottom: 0; background: rgba(150,205,245,.5); }
+  #gauge .head { background: #9ce2ff; }
+  #gauge .val { position: absolute; right: 50px; transform: translateY(-50%); color: #d3e9f8; font-variant-numeric: tabular-nums; }
+  #gauge .cap { position: absolute; right: 12px; bottom: -15px; white-space: nowrap; color: #5f7181; }
+
+  #toast {
+    position: fixed; left: 50%; bottom: 96px; transform: translateX(-50%);
+    padding: 6px 14px; border-radius: 6px; font-size: 12.5px; letter-spacing: .05em;
+    color: #dbe5ee; background: rgba(16,22,30,.86); border: 1px solid #26313c;
+    opacity: 0; pointer-events: none; transition: opacity .18s ease; z-index: 4;
+  }
+  #toast.show { opacity: 1; }
+
+  /* 局末记分卡 */
+  #scorecard {
+    position: fixed; inset: 0; display: none; place-content: center; z-index: 8;
+    background: rgba(4,6,10,.72); backdrop-filter: blur(3px);
+  }
+  #scorecard.show { display: grid; }
+  #scorecard .panel {
+    min-width: 320px; padding: 24px 28px; border-radius: 12px;
+    background: #0d1319; border: 1px solid #26313c; box-shadow: 0 24px 60px rgba(0,0,0,.6);
+  }
+  #scorecard h2 {
+    margin: 0 0 4px; font-size: 15px; letter-spacing: .16em; color: #8ea3b4; font-weight: 600;
+  }
+  #scorecard .sub { margin: 0 0 18px; font-size: 12px; color: #5b6b78; }
+  #scorecard .row {
+    display: flex; align-items: baseline; gap: 12px; padding: 8px 0;
+    border-top: 1px solid #161e26; font-size: 13px; color: #b6c6d4;
+  }
+  #scorecard .row .name { flex: 1; }
+  #scorecard .row .score { font-size: 22px; font-variant-numeric: tabular-nums; color: #e6eef6; }
+  #scorecard .row.win .name::after { content: '  胜'; color: #7bd8ff; font-size: 11px; }
+  #scorecard .hint { margin: 18px 0 0; font-size: 11.5px; color: #4f5f6c; letter-spacing: .06em; }
+  #boot {
+    position: fixed; inset: 0; display: grid; place-content: center; gap: 12px; text-align: center;
+    background: #04060a; font-size: 13px; letter-spacing: .18em; color: #5d6c78;
+    transition: opacity .5s ease; z-index: 5;
+  }
+  #boot.gone { opacity: 0; pointer-events: none; }
+  #boot .err { color: #ff7b7b; letter-spacing: 0; font-family: ui-monospace, Consolas, monospace; }
+
+  #tests {
+    position: fixed; inset: 0; overflow: auto; display: none; padding: 34px 40px 70px; z-index: 10;
+    background: #080b10; font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-size: 13px;
+  }
+  #tests.show { display: block; }
+  #tests h1 {
+    margin: 0 0 4px; font-size: 12px; font-weight: 600; letter-spacing: .22em;
+    text-transform: uppercase; color: #6d7d8b;
+  }
+  #tests .sum { margin: 0 0 20px; font-size: 15px; }
+  #tests .sum b { font-weight: 600; }
+  #tests .meta { color: #55636e; font-size: 12px; margin-bottom: 18px; }
+  #tests ul { margin: 0; padding: 0; list-style: none; max-width: 940px; }
+  #tests li { padding: 8px 0; border-top: 1px solid #141c24; line-height: 1.5; }
+  #tests .tag { display: inline-block; width: 46px; color: #4d5b66; }
+  #tests .pass { color: #45d18a; }
+  #tests .fail { color: #ff6b6b; }
+  #tests .err { color: #ffb0b0; margin: 4px 0 0 46px; }
+  #tests .back { display: inline-block; margin-top: 24px; color: #7d909d; font-size: 12px; }
