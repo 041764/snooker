@@ -113,7 +113,7 @@
 - [x] **T7 裁判补齐四类规则 + 手动 Miss** — 验收：`npm test -- tests/rules-ext.test.ts` 全绿（自由球申报、贴球、推杆/连击、清彩完整、手动 Miss 各 ≥3 条）
       依赖：T2
       触及：`src/core/rules.ts`、`src/core/physics.ts`、`tests/rules-ext.test.ts`
-- [ ] **T8 训练球形库 + 新手教程 + 手动摆球** — 验收：`npm test -- tests/drills.test.ts` 全绿；`npm run preview` 手动走完教程与摆球（选中、拖动、添加、删除、应用/取消）
+- [x] **T8 训练球形库 + 新手教程 + 手动摆球** — 验收：`npm test -- tests/drills.test.ts` 全绿；`npm run preview` 手动走完教程与摆球（选中、拖动、添加、删除、应用/取消）
       依赖：T6、T7
       触及：`src/core/drills.ts`、`src/ui/*`、`src/view/*`、`tests/drills.test.ts`
 - [ ] **T9 AI 四档** — 验收：`npm test -- tests/ai.test.ts` 全绿；职业档 10 局中位数 ≥ 50（在 `npm run bench:ai` 输出中）
