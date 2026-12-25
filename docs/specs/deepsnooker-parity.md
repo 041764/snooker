@@ -122,7 +122,7 @@
 - [x] **T10 房间状态归约与同步协议** — 验收：`npm test -- tests/room.test.ts` 全绿（开局、出杆同步、罚分、重连、观战只读、断线恢复）
       依赖：T7、T9
       触及：`src/core/room.ts`、`src/core/protocol.ts`、`tests/room.test.ts`
-- [ ] **T11 Node 好友房 + 观战服务 + 客户端接入** — 验收：`npm test` 全绿；`npm run server` 后两个浏览器在同一房间打完一局并同步比分/球位；观战链接只读可看
+- [x] **T11 Node 好友房 + 观战服务 + 客户端接入** — 验收：`npm test` 全绿；`npm run server` 后两个浏览器在同一房间打完一局并同步比分/球位；观战链接只读可看
       依赖：T10
       触及：`server/*`、`src/net/*`、`src/ui/*`、`tests/server.test.ts`
 - [ ] **T12 打磨、性能、文档与单文件交付** — 验收：`npm test` 全绿；`npm run build` 产出单文件 HTML ≤ 体积上限；`README.md` 更新安装/操作/联网说明
