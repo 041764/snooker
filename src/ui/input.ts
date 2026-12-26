@@ -380,9 +380,10 @@ export function bindInput(stage: Stage, hooks: InputHooks = {}): { tick: (dtSec:
       return;
     }
 
-    // 未按键：鼠标水平位移就是瞄准（不需要按住键才能瞄准）
+    // 未按键：指针锁定后鼠标水平位移就是瞄准（无限瞄准）；未锁定时不动视角，
+    // 避免普通移动鼠标就带着相机绕母球猛转（改用 A/D、Q/E、Tab、微调条或双击锁定后瞄准）。
     if (drag.btn < 0) {
-      aim.yaw = applyAimDelta(aim.yaw, dx, e.shiftKey, aimRate(STATE.game.frame, STATE.balls));
+      if (locked()) aim.yaw = applyAimDelta(aim.yaw, dx, e.shiftKey, aimRate(STATE.game.frame, STATE.balls));
       return;
     }
 
